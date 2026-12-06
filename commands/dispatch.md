@@ -189,6 +189,18 @@ step 4 exactly as it does the cases'.
    Otherwise leave `factory:design-approved` on the epic (it marks the phase);
    task state lives on the sub-issues.
 
+5. **If you need a person to decide something** on an epic at
+   `factory:design-approved` — the epic cannot finish as it stands (a task
+   waits on one that can never be assembled, say a sibling task whose PR
+   targets the integration branch, which only merges at gate GS), or a choice
+   is theirs to make — ask, and hold the epic: apply `factory:blocked` and keep
+   `factory:design-approved`. The comment ends with `**Questions for you:**`
+   and a numbered list (FACTORY.md §1a rule 13). Their reply clears the block
+   and runs you again, re-reading the thread. A question left on an unblocked
+   epic is never answered: nothing reads a reply there. The orchestrator
+   applies the label if you forget, but do it yourself. On an epic at
+   `factory:in-staging` never block it; name the problem in your summary.
+
 ## Guardrails
 - Never mark a task ready if any dependency is open — releasability depends on
   merge order (migrations → backend → consumers).

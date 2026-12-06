@@ -123,6 +123,10 @@ to the PR, the linked file or `Factory details`.
     this task?"). The hand-off notice repeats the list, so the questions are
     the last thing on the thread; the Compass shows them beside the reply
     box. A block with no question is a block the person cannot clear.
+    The reverse holds too: a question is a block. When a Dispatcher run on an
+    epic at `factory:design-approved` ends with such a list and did not apply
+    `factory:blocked`, the orchestrator applies it, because only a blocked
+    issue's reply restarts anything.
 14. Every sentence names who or what does the thing, by its plain name: the
     lead, the calendar, the CRM, the code that sends the message. Never a
     stand-in for a thing — "the reading", "the run", "a move", "the guard" —
@@ -855,7 +859,12 @@ They execute it differently because their event models differ:
   expedited), and, on any issue, a role whose run was cut off by a restart or
   a Claude usage limit (after the reset), or that failed outright (at most
   twice). It never restarts a blocked issue, a live one, or a role whose run
-  already moved the issue on.
+  already moved the issue on. Nor does it restart a Dispatcher whose run
+  succeeded: an epic at `factory:design-approved` is not in the map, its
+  Dispatcher re-runs when a task closes or lands, and a restart on a timer
+  would re-run it every 20 minutes for as long as the epic is being built.
+  A Dispatcher that needs a person says so with `factory:blocked` and a
+  `Questions for you:` list (§1a rule 13), and the reply resumes it.
 - **The Actions engine** re-dispatches itself: one `workflow_dispatch` per
   follow-up issue, so each role gets its own run, its own timeout and its own
   model resolution. That needs **`FACTORY_CROSS_REPO_TOKEN`** — the workflow
@@ -1569,6 +1578,19 @@ this factory offers in as many words (§4); hanging adoption off an open PR
 meant that route left the epic on default-branch routing for the rest of its
 life, and its task PRs then based on the integration branch. The branch is
 ensured at the gate whether or not there is anything left to retarget.
+
+**Every affected repo, not only the epic's own.** For a cross-repo epic (§7)
+the engine makes sure of `factory/epic-<n>` in each sibling repo the epic
+touches — one with a design PR for it, or a `task(<n>)` whose `Part of
+<owner>/<repo>#<n>` names it — and whose own policy sets `epics: true`. It does
+so at gate G2, where nothing is dispatched yet, and moves a sibling design PR
+onto the branch before merging it. It checks again each time the Dispatcher
+runs, which covers a G2 closed by hand-applying `factory:design-approved`, but
+there it cuts the branch only while no task of the epic in that repo has gone
+past `factory:ready`. The Architect is told to cut it too, but a repo with
+tasks and no design of its own was missed: on 6 Dec 2026 one sibling had no
+epic branch, its task PR went to the integration branch, which merges only at
+gate GS, and GS waited for that task to be on its epic branch.
 
 An epic **past G2** finishes on the routing it started with: its tasks are
 already dispatched and some may have merged onto the integration branch, so a

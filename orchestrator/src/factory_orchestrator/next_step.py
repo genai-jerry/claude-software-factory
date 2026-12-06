@@ -73,6 +73,15 @@ def extract_questions(body: str | None, limit: int = MAX_QUESTIONS) -> list[str]
     return out[:limit]
 
 
+def asks_for_answers(body: str | None) -> bool:
+    """True when a comment carries an explicit `Questions for you:` list —
+    the mark of a blocking comment (FACTORY.md §1a rule 13). Stray question
+    marks elsewhere in a summary do not count."""
+    if not any(QUESTIONS_HEAD_RE.match(line) for line in visible_part(body).splitlines()):
+        return False
+    return bool(extract_questions(body))
+
+
 def newest_agent_question_body(comments: list[dict]) -> str:
     """The newest agent comment that is a role's own word — not a hand-off
     notice, not a run-started line — which is where the questions are."""
