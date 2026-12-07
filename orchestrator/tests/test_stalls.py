@@ -141,3 +141,23 @@ def test_a_restart_stands_down_when_the_issue_moved_on():
         "repository": {"full_name": "o/r"}}).role == "qa"  # an operator's dispatch: unchanged
 
 
+
+
+def test_an_expedited_epic_whose_dispatcher_succeeded_is_not_restarted():
+    # beacon-api#1190, 6 Dec 2026: the epic sat at factory:design-approved
+    # for four hours after a Dispatcher run that asked a question and
+    # succeeded. By design the sweep does not restart it: the expedite map
+    # has no row for design-approved (the work is on the tasks, FACTORY.md
+    # §4a), the Dispatcher re-runs on task events instead, and it is exempt
+    # from the repeat guard, so a restart here would re-run it every
+    # STALL_AFTER for as long as any epic is being built. A question holds
+    # the epic at factory:blocked instead (guards.block_on_questions), and
+    # the reply resumes the Dispatcher.
+    w = world(["factory:in-review"])
+    epic = w.issues[5]
+    runs = [run("dispatch", mins_ago=240, rid="d2"), run("dispatch", mins_ago=300, rid="d1")]
+    assert stalled_role(w, epic, w.labels_of(5), runs, True, None, NOW) is None
+    # A Dispatcher that failed outright is still restarted.
+    failed = [run("dispatch", "error", "Claude exited 1.", mins_ago=30)]
+    assert stalled_role(w, epic, w.labels_of(5), failed, True, None, NOW) == (
+        "dispatch", "factory:design-approved")

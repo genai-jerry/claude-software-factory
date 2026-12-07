@@ -30,7 +30,10 @@ Produce a grounded technical design for every affected repo.
    §6/§6a): with `.github/factory-branches.json` `epics: true` it is
    `factory/epic-<issue-number>` in every affected repo — cut it from that
    repo's default branch if it is not on the remote yet (a no-op if it is)
-   and work there. You run before gate G2, so no task has been dispatched and
+   and work there. That includes a repo where the epic only has tasks and
+   you write no design: its task PRs base on that branch. The orchestrator
+   also makes sure of it at gate G2, but the Actions engine does not.
+   You run before gate G2, so no task has been dispatched and
    nothing can be stranded off a branch cut now. Without the policy the home
    branch is that repo's **integration branch** (name: the profile's
    `branches.staging` when it is a non-null string, else the policy's

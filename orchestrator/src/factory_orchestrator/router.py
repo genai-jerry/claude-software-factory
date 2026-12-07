@@ -22,7 +22,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .github_app import RepoPort
+from .github_app import RepoPort, parse_json_or_empty
 
 log = logging.getLogger("factory-orchestrator.router")
 
@@ -312,6 +312,15 @@ def _sender_is_app(payload: dict[str, Any]) -> bool:
 
 def _names(labels: list[Any] | None) -> list[str]:
     return [(l if isinstance(l, str) else l.get("name")) for l in (labels or [])]
+
+
+def _task_started(labels: list[str]) -> bool:
+    """Whether a task has gone past `factory:ready`: a run is live on it, or
+    it carries any later state. Its PR may then already target a branch."""
+    if IN_PROGRESS in labels:
+        return True
+    return any(x.startswith("factory:") and x not in ORTHOGONAL and x != "factory:ready"
+               for x in labels)
 
 
 #: System test case states (FACTORY.md §4b). Ordinary states, but they only
@@ -945,9 +954,21 @@ class Router:
         # epic of its own with the same number.
         if not spec:
             for sib in self.sibling_ports():
-                for pr in self.sibling_design_prs(sib, number):
+                sib_prs = self.sibling_design_prs(sib, number)
+                # The engine, not the Architect, makes sure every affected
+                # repo has the epic branch before anything is dispatched
+                # (beacon-api#1190, 6 Dec 2026: beacon-voice had none, its task
+                # PR went to staging, and gate GS could never be reached).
+                sib_branch = self.ensure_sibling_epic_branch(
+                    sib, number, has_design=bool(sib_prs), at_gate=True)
+                for pr in sib_prs:
                     where = f"{sib.owner}/{sib.repo}#{pr['number']}"
                     try:
+                        base = (pr.get("base") or {}).get("ref")
+                        if sib_branch and base != sib_branch:
+                            sib.update_pr_base(pr["number"], sib_branch)
+                            log.info("Retargeted sibling design PR %s: base %s -> %s",
+                                     where, base, sib_branch)
                         sib.merge_pr(pr["number"], "squash")
                         log.info("Merged sibling design PR %s", where)
                     except Exception as e:  # noqa: BLE001
@@ -971,6 +992,91 @@ class Router:
             log.warning("Could not list design PRs in %s/%s", sib.owner, sib.repo)
             return []
         return [pr for pr in prs if epic_ref.search(pr.get("body") or "")]
+
+    def sibling_epic_tasks(self, sib: RepoPort, number: int) -> list[dict[str, Any]]:
+        """This epic's open `task(<n>)` sub-issues in a sibling repo.
+
+        The number alone is ambiguous over there, so the task's qualified
+        `Part of owner/repo#n` marker must name this epic's repo — the same
+        reading `expedited_ready_tasks` makes.
+        """
+        here = f"{self.port.owner}/{self.port.repo}"
+        try:
+            found = sib.list_issues(state="open")
+        except Exception:  # noqa: BLE001 - one unreachable repo is not a failure
+            log.warning("Could not list the tasks of epic #%s in %s/%s", number, sib.owner, sib.repo)
+            return []
+        out = []
+        for it in found:
+            if it.get("pull_request") is not None:
+                continue
+            m = re.match(r"^task\((\d+)\)", it.get("title") or "")
+            if not m or int(m.group(1)) != number:
+                continue
+            epic_repo, body_number = epic_ref_from_body(it.get("body"))
+            if body_number is not None and body_number != number:
+                epic_repo = None
+            if epic_repo == here:
+                out.append(it)
+        return out
+
+    def ensure_sibling_epic_branch(self, sib: RepoPort, number: int, *,
+                                   has_design: bool = False, at_gate: bool = False) -> str | None:
+        """Make sure a sibling repo of a cross-repo epic has `factory/epic-<n>`.
+
+        Returns the branch name when it exists there (now or already), else
+        None. Only a repo whose own policy sets `epics: true` (§6b) and that
+        this epic touches — a design PR for it, or a `task(<n>)` filed there —
+        gets one. It is cut from that repo's default branch, best-effort like
+        the epic's own branch at the gate.
+
+        The Architect is told to cut it in every affected repo, but a repo
+        with tasks and no design of its own can be missed, and then its task
+        PRs go to the integration branch, which only merges at gate GS — while
+        GS waits for every task to be on its epic branch. At gate G2
+        (`at_gate`) nothing has been dispatched, so cutting it is always safe.
+        Later — when the Dispatcher runs — it is cut only while no task of the
+        epic in that repo has started: a task already built against the
+        integration branch would be stranded off a branch cut now (§6b).
+        """
+        branch = f"factory/epic-{number}"
+        where = f"{sib.owner}/{sib.repo}"
+        try:
+            policy = RepoConfig(branches=parse_json_or_empty(sib.get_file(".github/factory-branches.json")))
+            if not policy.epics:
+                return None
+            if sib.branch_exists(branch):
+                return branch
+            tasks = self.sibling_epic_tasks(sib, number)
+            if not tasks and not has_design:
+                return None
+            if not at_gate:
+                started = [t["number"] for t in tasks if _task_started(_names(t.get("labels")))]
+                if started:
+                    log.warning("%s has no %s and tasks %s of epic #%s have already started - "
+                                "not cutting it now; they stay on integration-branch routing",
+                                where, branch, started, number)
+                    return None
+            sib.create_branch(branch, sib.default_branch())
+            log.info("Created epic branch %s in %s for epic %s/%s#%s", branch, where,
+                     self.port.owner, self.port.repo, number)
+            return branch
+        except Exception as e:  # noqa: BLE001 - the gate and the dispatch must still go ahead
+            log.warning("Could not make sure %s has %s (%s)", where, branch, e)
+            return None
+
+    def ensure_sibling_epic_branches(self, number: int) -> list[str]:
+        """`ensure_sibling_epic_branch` across the estate, when the Dispatcher runs.
+
+        Covers what the gate cannot: a G2 closed by a person applying
+        `factory:design-approved` by hand, and an epic approved before the
+        gate made sure. Returns the repos that have the branch.
+        """
+        out = []
+        for sib in self.sibling_ports():
+            if self.ensure_sibling_epic_branch(sib, number):
+                out.append(f"{sib.owner}/{sib.repo}")
+        return out
 
     def expedite_now(self, issue: dict[str, Any], labels: list[str]) -> str:
         """Act on an expedited issue's *current* state, returning a role.

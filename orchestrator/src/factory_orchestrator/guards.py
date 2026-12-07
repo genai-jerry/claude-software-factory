@@ -19,6 +19,7 @@ from .next_step import (
     GATE_OF_STATE,
     already_said,
     approvers_for,
+    asks_for_answers,
     extract_questions,
     load_table,
     newest_agent_question_body,
@@ -200,6 +201,43 @@ def report_staging_moved(port: RepoPort, issue: int, role: str, branch: str, run
             f"{AGENT_MARK}"))
     except Exception:  # noqa: BLE001 - the ledger already records it
         log.warning("could not report the moved %s on #%s", branch, issue, exc_info=True)
+
+
+#: Roles whose question on an epic must hold it, and the state each runs at.
+#: The Dispatcher is a mechanical role that seldom asks anything, and its
+#: prompt did not say to block when it did: on 6 Dec 2026 it asked on
+#: beacon-api#1190 whether to merge a stuck task, left the epic at
+#: `factory:design-approved`, and the human's reply restarted nothing —
+#: replies resume only `factory:blocked` issues (router `resume` map).
+BLOCK_ON_QUESTIONS = {"dispatch": "factory:design-approved"}
+
+
+def block_on_questions(port: RepoPort, issue: int, role: str, before_comments: int) -> bool:
+    """Apply `factory:blocked` when the run asked the person something and did not.
+
+    A run's own comment that ends with a `Questions for you:` list is a
+    block by the factory's convention (FACTORY.md §1a rule 13); without the
+    label nothing reads the answer. True when the label was applied here.
+    Best-effort: a run that worked must not fail on this.
+    """
+    state = BLOCK_ON_QUESTIONS.get(role)
+    if state is None:
+        return False
+    try:
+        iss = port.get_issue(issue) or {}
+        labels = [(l if isinstance(l, str) else l.get("name")) for l in iss.get("labels", [])]
+        if state not in labels or "factory:blocked" in labels:
+            return False
+        new = port.list_comments(issue)[before_comments:]
+        if not asks_for_answers(newest_agent_question_body(new)):
+            return False
+        port.add_labels(issue, ["factory:blocked"])
+        log.info("%s asked questions on #%s without blocking it - applied factory:blocked",
+                 role, issue)
+        return True
+    except Exception:  # noqa: BLE001
+        log.warning("could not check #%s for unanswered questions", issue, exc_info=True)
+        return False
 
 
 def report_next_step(port: RepoPort, issue: int, role: str, factory_checkout,

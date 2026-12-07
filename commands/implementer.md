@@ -63,8 +63,9 @@ test branch — and only a promotion PR reaches `branches.default`
      in the PR body.
 
    The branch is cut for the epic at gate G1 or G2, before any task is
-   dispatched; a task-stage role never cuts one, because by then merged task
-   work could be stranded off it.
+   dispatched — in a sibling repo of a cross-repo epic too, by the
+   orchestrator — so a task-stage role never cuts one, because by then merged
+   task work could be stranded off it.
 
 Call the results the **integration branch** and your **base branch** below.
 

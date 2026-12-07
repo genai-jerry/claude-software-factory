@@ -41,6 +41,7 @@ from .factory_ci import post_qa_status
 from .fast_track_merge import merge_fast_track
 from .github_app import GitHubApp, RepoPort, parse_json_or_empty
 from .guards import (
+    block_on_questions,
     clear_in_progress,
     factory_state,
     mark_in_progress,
@@ -484,6 +485,17 @@ def run_link_base(engine: Engine, owner: str, repo: str) -> str:
     return engine.cfg.public_base_url
 
 
+def ensure_epic_branches(engine: Engine, port: RepoPort, epic: int) -> None:
+    """Before the Dispatcher releases anything: every affected repo of a
+    cross-repo epic has `factory/epic-<epic>` where its policy wants one
+    (Router.ensure_sibling_epic_branch). Never raises."""
+    try:
+        Router(port, engine.repo_config(port), port_for=engine.port,
+               estate=engine.estate()).ensure_sibling_epic_branches(epic)
+    except Exception:  # noqa: BLE001 - the Dispatcher still runs
+        log.warning("could not check the epic branches of #%s", epic, exc_info=True)
+
+
 def pr_base_for(engine: Engine, port: RepoPort, issue: int) -> str | None:
     """The base for a PR the engine opens on a task: its epic's branch.
 
@@ -674,6 +686,8 @@ def execute_role(engine: Engine, item: RunItem) -> dict[str, Any]:
         # can follow the log without an Actions run.
         report_start(port, issue, role, run_url)
         before = snapshot(port, issue)
+        if role == "dispatch":
+            ensure_epic_branches(engine, port, issue)
         staging, staging_open = staging_policy(engine, port, role, issue)
         key = build_environment(port, role, engine.workspace_for(port, issue), staging_open)
         staging_before = branch_head(port, staging)
@@ -698,6 +712,10 @@ def execute_role(engine: Engine, item: RunItem) -> dict[str, Any]:
         # here on needs a token that is good now, not one that was good then.
         engine.refresh_token_before_guards(owner, repo)
         traced = verify_no_op(port, issue, before, role)
+        if outcome.status == "success" and traced:
+            # A question on the epic holds it, so the person's reply is what
+            # restarts the stage (FACTORY.md §1a rule 13).
+            block_on_questions(port, issue, role, before.comments)
         error: str | None = None
         if outcome.status == "success" and traced:
             status = "success"

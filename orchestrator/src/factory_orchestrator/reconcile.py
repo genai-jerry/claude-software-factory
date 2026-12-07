@@ -149,6 +149,8 @@ def stalled_role(port: RepoPort, issue: dict[str, Any], labels: list[str],
             return None
         return last["role"], state
 
+    # Deliberately None for an epic at factory:design-approved: its Dispatcher
+    # re-runs on task events, not on a timer (FACTORY.md §4a, "The engines").
     nxt = expedited_next(state, epics)
     if (nxt and not nxt.startswith("gate:") and now - finished >= STALL_AFTER
             and is_expedited(port, issue, port_for)):
