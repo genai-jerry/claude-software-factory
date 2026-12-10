@@ -343,7 +343,11 @@ def create_app(cfg: Config, ledger: Ledger, processor: Processor,
             repos=repos if isinstance(repos, list) else None,
             conversation=conversation, session=session,
             mcp_servers=body.get("mcp_servers") if isinstance(body.get("mcp_servers"), list) else None,
-            models=_models(body.get("models")))
+            models=_models(body.get("models")),
+            # Whose subscription answers it: Compass names the asker by this id.
+            ask_id=body.get("id") if isinstance(body.get("id"), str) and body.get("id") else None,
+            console_url=(body.get("console_url")
+                         if isinstance(body.get("console_url"), str) else None))
 
     def _ask_failure(e: Exception, kwargs: dict[str, Any]) -> tuple[str, int]:
         """The reason and status an ask failed with, safe to hand the caller."""

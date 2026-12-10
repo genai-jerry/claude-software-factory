@@ -21,6 +21,7 @@ node re-reads GitHub before acting (engine-contract).
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import json
 import logging
 import operator
@@ -37,6 +38,12 @@ from langgraph.types import Send
 from . import claim, sim_results
 from .attachments import attachment_targets
 from .config import Config
+from .credentials import (
+    NEEDS_TOKEN,
+    CredentialUnavailable,
+    NeedsToken,
+    NoCredentials,
+)
 from .factory_ci import post_qa_status
 from .fast_track_merge import merge_fast_track
 from .github_app import GitHubApp, RepoPort, parse_json_or_empty
@@ -52,6 +59,7 @@ from .guards import (
     report_repeat_stop,
     report_staging_moved,
     report_start,
+    report_waiting_for_token,
     snapshot,
     verify_no_op,
 )
@@ -61,12 +69,13 @@ from .live_log import LiveRunLog
 from .models import (
     ModelResolutionError,
     Probe,
+    bind_probe,
     load_models_config,
     merged_models,
     no_compass_models,
     resolve_model,
 )
-from .reconcile import usage_limit_error
+from .reconcile import ROLE_WORD, usage_limit_error
 from .role_runner import RoleRunner
 from .router import (
     EPIC_READY,
@@ -140,8 +149,11 @@ class Engine:
     def __init__(self, cfg: Config, ledger: Ledger, app: GitHubApp,
                  runner: RoleRunner, probe: Probe,
                  transcript_dir: str | None = None,
-                 port_factory=None, compass_models=None):
+                 port_factory=None, compass_models=None, credentials=None):
         self.cfg = cfg
+        #: Whose Claude subscription each run uses, asked of Compass per run
+        #: (credentials.py). Without a Compass nothing runs: there is no fallback.
+        self.credentials = credentials or NoCredentials()
         #: Compass → Models: (owner, repo) -> {role: [models]}, over the repo's file.
         self.compass_models = compass_models or no_compass_models
         self.ledger = ledger
@@ -636,6 +648,14 @@ def execute_role(engine: Engine, item: RunItem) -> dict[str, Any]:
     """One guarded role run — the whole Actions agent job as a function."""
     owner, repo, role, issue = item["owner"], item["repo"], item["role"], item["issue"]
     port = engine.port(owner, repo)
+    # Whose subscription this run uses, before anything touches the issue: a run
+    # that has to wait for its owner's token changes no label and starts nothing.
+    try:
+        credential = engine.credentials.for_issue(owner, repo, issue)
+    except NeedsToken as wait:
+        return wait_for_token(engine, port, item, wait)
+    except Exception as e:  # noqa: BLE001 - CredentialUnavailable, or anything unexpected
+        return credential_unavailable(engine, item, e)
     run_id = engine.ledger.start_run(repo=f"{owner}/{repo}", issue=issue, role=role,
                                      trigger=item.get("trigger", ""))
     run_url = f"{run_link_base(engine, owner, repo)}/runs/{run_id}"
@@ -658,15 +678,10 @@ def execute_role(engine: Engine, item: RunItem) -> dict[str, Any]:
     key: IssueKey | None = None  # the build environment, once known: read by `finally`
     try:
         try:
-            if not engine.cfg.agent_credential_env():
-                raise ModelResolutionError(
-                    "No Anthropic credential is available. Store ANTHROPIC_API_KEY or "
-                    "CLAUDE_CODE_OAUTH_TOKEN in the Compass so it is forwarded "
-                    "on POST /events, or set one on the orchestrator.")
             note("resolving model")
             resolved = resolve_model(
                 role, merged_models(load_models_config(port), engine.compass_models(owner, repo)),
-                engine.probe)
+                bind_probe(engine.probe, credential.env))
         except ModelResolutionError as e:
             live.event("error", str(e))
             engine.ledger.finish_run(run_id, outcome="error", error=str(e),
@@ -705,6 +720,7 @@ def execute_role(engine: Engine, item: RunItem) -> dict[str, Any]:
                 staging_open=staging_open, integration_branch=staging,
                 attachment_issues=attachment_targets(port, f"{owner}/{repo}", issue),
                 run_id=run_id,
+                agent_env=credential.env,
                 pr_base=pr_base_for(engine, port, issue),
                 **({"simulate": simulate_of(engine, port)} if role == "release" else {}),
                 **({"workspace": key} if key else {}))
@@ -806,6 +822,71 @@ def execute_role(engine: Engine, item: RunItem) -> dict[str, Any]:
         clear_in_progress(port, issue)
         if role == "release":
             start_held_back_run(engine, port, issue, key)
+
+
+def wait_for_token(engine: Engine, port: RepoPort, item: RunItem,
+                   wait: NeedsToken) -> dict[str, Any]:
+    """The run cannot start: its owner has no subscription token in Compass yet
+    (or the work has no owner). Nothing on the issue changes but one comment.
+
+    The ledger keeps one `needs-token` row per wait: a later attempt while the
+    issue still waits refreshes that row rather than adding another, so the
+    run history (and the repeat guard that reads it) is not buried. A new wait
+    gets a new row and says so once on the issue. Reconcile retries a waiting
+    role on its sweep, and Compass starts it again when the token is saved.
+    """
+    owner, repo, role, issue = item["owner"], item["repo"], item["role"], item["issue"]
+    full = f"{owner}/{repo}"
+    now = dt.datetime.now(dt.UTC)
+    who = {k: wait.user[k] for k in ("login", "name") if wait.user.get(k)}
+    latest = engine.ledger.list_runs(repo=full, issue=issue, limit=1)
+    prev = latest[0] if latest else None
+    if prev and prev.get("outcome") == NEEDS_TOKEN and prev.get("finished_at") is not None:
+        try:
+            g = json.loads(prev.get("guards") or "{}")
+        except ValueError:
+            g = {}
+        guards = {"missing": wait.missing, "user": who,
+                  "waiting_since": g.get("waiting_since") or now.isoformat(),
+                  "attempts": int(g.get("attempts") or 1) + 1}
+        run_id = prev["id"]
+        engine.ledger.update_run(run_id, role=role, trigger=item.get("trigger", ""),
+                                 error=wait.message, guards=json.dumps(guards),
+                                 started_at=now, finished_at=now)
+        fresh = False
+    else:
+        run_id = engine.ledger.start_run(repo=full, issue=issue, role=role,
+                                         trigger=item.get("trigger", ""))
+        engine.ledger.finish_run(run_id, outcome=NEEDS_TOKEN, error=wait.message,
+                                 guards={"missing": wait.missing, "user": who,
+                                         "waiting_since": now.isoformat(), "attempts": 1})
+        fresh = True
+    if fresh:
+        report_waiting_for_token(port, issue, ROLE_WORD.get(role, role), wait)
+    log.info("role waits role=%s repo=%s#%s run=%s missing=%s: %s",
+             role, full, issue, run_id, wait.missing, wait.message)
+    return {"role": role, "issue": issue, "run_id": run_id, "repo": full,
+            "round": item.get("round", 0), "status": NEEDS_TOKEN}
+
+
+def credential_unavailable(engine: Engine, item: RunItem, e: Exception) -> dict[str, Any]:
+    """Compass could not be asked whose token to use: a transient failure.
+
+    Recorded on the ledger so the run shows in Compass, but no comment and no
+    label: the reconcile sweep starts the role again once Compass answers
+    (reconcile.run_kind reads it as `unavailable`, never as the role failing).
+    There is no fallback to any other credential.
+    """
+    owner, repo, role, issue = item["owner"], item["repo"], item["role"], item["issue"]
+    full = f"{owner}/{repo}"
+    reason = str(e) if isinstance(e, CredentialUnavailable) else str(
+        CredentialUnavailable(f"{type(e).__name__} while asking"))
+    run_id = engine.ledger.start_run(repo=full, issue=issue, role=role,
+                                     trigger=item.get("trigger", ""))
+    engine.ledger.finish_run(run_id, outcome="error", error=reason)
+    log.warning("role not started role=%s repo=%s#%s run=%s: %s", role, full, issue, run_id, reason)
+    return {"role": role, "issue": issue, "run_id": run_id, "repo": full,
+            "round": item.get("round", 0), "status": "error"}
 
 
 def simulate_of(engine: Engine, port: RepoPort) -> dict[str, Any] | None:

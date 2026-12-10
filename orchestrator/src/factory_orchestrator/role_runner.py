@@ -26,9 +26,11 @@ agent job gives it, satisfying the engine contract's execution rules:
 - **Bounded.** `--max-turns` and a wall-clock timeout; on timeout the
   process group is killed and the outcome is reported as such.
 - **Credentials by env, never in the prompt.** GH_TOKEN is the repo-scoped
-  installation token (or the estate's cross-repo PAT); the Anthropic
-  credential goes in as ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN. The
-  transcript written for the run ledger has both redacted.
+  installation token (or the estate's cross-repo PAT). The Claude credential
+  is the run's `agent_env`: the personal subscription token of the person
+  who started the work, fetched from Compass for this run (credentials.py).
+  It goes into the `claude -p` process only, not into the test command, git
+  or gh. The transcript written for the run ledger has both redacted.
 - **Observer after Claude.** When the session leaves a local `factory/*`
   (or `factory-console/*`) branch with unpushed commits, this process owns
   `commands.test`, then pushes and opens a PR. Claude's background shells
@@ -43,6 +45,7 @@ import json
 import logging
 import os
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -63,6 +66,9 @@ from .mcp_tools import McpSource, NoMcp, wire
 from .repo_cache import RepoCache
 from .router import AGENT_MARK, FAST_TRACK_DONE
 from .sim_batch import later_env
+
+#: An Anthropic API key or Claude subscription token, as it would appear in output.
+ANTHROPIC_TOKEN = re.compile(r"sk-ant-[A-Za-z0-9_\-]{8,}")
 
 log = logging.getLogger("factory-orchestrator.runner")
 
@@ -457,14 +463,16 @@ class RoleRunner:
             attachment_issues: list[tuple[str, int]] | None = None,
             run_id: str | None = None,
             pr_base: str | None = None,
-            simulate: dict[str, Any] | None = None) -> RoleOutcome:
+            simulate: dict[str, Any] | None = None,
+            agent_env: dict[str, str] | None = None) -> RoleOutcome:
         """One role session. `workspace` names the issue copy to work in; None
         is a throwaway copy for this run alone. `staging_open` says a person
         approved this run writing to the integration branch (gate GS).
         `attachment_issues` names the issues whose Compass images the run
         reads (itself, and its epic for a sub-issue); None means its own. `simulate` is the
         repo's simulated environment: a release on staging with more releases waiting then holds
-        its simulated run back (sim_batch.py)."""
+        its simulated run back (sim_batch.py). `agent_env` is the run's Claude
+        credential (credentials.py); it reaches the Claude process and nothing else."""
         who = {"run_id": run_id, "role": role, "issue": issue, "repo": f"{owner}/{repo}"}
         with self._turn(owner, repo, workspace, who, on_phase), \
                 self._session_slot(owner, repo, workspace, who, on_phase):
@@ -512,7 +520,8 @@ class RoleRunner:
                         github_token=github_token, deadline=deadline,
                         on_phase=on_phase, on_output=on_output,
                         staging_open=staging_open, integration_branch=integration_branch,
-                        resume=resume, pr_base=pr_base, extra_env=sim_env)
+                        resume=resume, pr_base=pr_base, extra_env=sim_env,
+                        agent_env=agent_env)
                     if keep:
                         resumed = bool(outcome.conversation and outcome.conversation.get("resumed"))
                         rounds = (int(kept.get("rounds") or 1) + 1) if (kept and resumed) else 1
@@ -637,7 +646,8 @@ class RoleRunner:
                  integration_branch: str | None = None,
                  resume: tuple[str, str] | None = None,
                  pr_base: str | None = None,
-                 extra_env: dict[str, str] | None = None) -> RoleOutcome:
+                 extra_env: dict[str, str] | None = None,
+                 agent_env: dict[str, str] | None = None) -> RoleOutcome:
         """`resume` is (session id, prompt): continue that conversation, or
         start afresh with `prompt` when it cannot be continued."""
         guard = install_branch_guard(home, self.source.path() if hasattr(self.source, "path") else None)
@@ -658,13 +668,13 @@ class RoleRunner:
             **({"FACTORY_MCP_CONFIG": mcp.argv[-1], "FACTORY_MCP_TOOLS": ",".join(mcp.allowed)}
                if mcp.argv else {}),
             **(extra_env or {}),
-            **self.cfg.agent_credential_env(),
         }
+        agent_env = dict(agent_env or {})
         readers: list[StreamReader] = []
         outcome, resumed = self._invoke_continuing(
             resume[1] if resume else prompt, prompt, resume[0] if resume else None,
             cwd=cwd, env=env, model=model, github_token=github_token, deadline=deadline,
-            on_phase=on_phase, on_output=on_output, readers=readers)
+            on_phase=on_phase, on_output=on_output, readers=readers, agent_env=agent_env)
         if outcome.status != "timeout":
             ran_out = outcome.out_of_turns
             outcome = self._observe(
@@ -672,7 +682,7 @@ class RoleRunner:
                 owner=owner, repo=repo, role=role, issue=issue,
                 model=model, github_token=github_token,
                 deadline=deadline, on_phase=on_phase, on_output=on_output,
-                readers=readers, pr_base=pr_base)
+                readers=readers, pr_base=pr_base, agent_env=agent_env)
             if ran_out and outcome.status != "success":
                 outcome.out_of_turns = True
                 outcome.error = outcome.error or out_of_turns_error(self.cfg.max_turns)
@@ -701,7 +711,8 @@ class RoleRunner:
                        on_phase: Callable[[str], None] | None,
                        on_output: Callable[[str], None] | None = None,
                        readers: list[StreamReader] | None = None,
-                       resume: str | None = None) -> RoleOutcome:
+                       resume: str | None = None,
+                       agent_env: dict[str, str] | None = None) -> RoleOutcome:
         # The prompt goes in on stdin, never as an argument. It carries the
         # whole handbook plus the role's instructions, and Linux caps one
         # argument at 128 KiB (MAX_ARG_STRLEN): the Release Manager's prompt
@@ -740,8 +751,9 @@ class RoleRunner:
                 emit(text)
 
         try:
-            proc = _run_bounded(argv, cwd=cwd, env=env, deadline=deadline,
-                                on_output=show, stdin=prompt)
+            # The run's Claude credential goes to this process alone.
+            proc = _run_bounded(argv, cwd=cwd, env={**env, **(agent_env or {})},
+                                deadline=deadline, on_output=show, stdin=prompt)
         except subprocess.TimeoutExpired:
             log.error("claude timeout cwd=%s after wall clock", cwd)
             return RoleOutcome(status="timeout",
@@ -761,7 +773,8 @@ class RoleRunner:
                  on_phase: Callable[[str], None] | None,
                  on_output: Callable[[str], None] | None = None,
                  readers: list[StreamReader] | None = None,
-                 pr_base: str | None = None) -> RoleOutcome:
+                 pr_base: str | None = None,
+                 agent_env: dict[str, str] | None = None) -> RoleOutcome:
         """Own tests for a local factory branch, then push — or resume Claude on red."""
         parts = [outcome.transcript]
         resumes = 0
@@ -819,7 +832,8 @@ class RoleRunner:
                         fix, fix, current, cwd=cwd, env=env, model=model,
                         github_token=github_token, deadline=deadline,
                         on_phase=on_phase, on_output=on_output,
-                        readers=readers if readers is not None else [])
+                        readers=readers if readers is not None else [],
+                        agent_env=agent_env)
                     parts.append(outcome.transcript)
                     if outcome.status == "timeout":
                         return RoleOutcome(
@@ -955,6 +969,9 @@ class RoleRunner:
         return emit
 
     def _redact(self, text: str, *extra: str) -> str:
+        # Any Anthropic key or subscription token, whoever's it is: the run's
+        # own credential is never held here to be named.
+        text = ANTHROPIC_TOKEN.sub("***", text)
         for secret in (self.cfg.anthropic_api_key, self.cfg.claude_code_oauth_token,
                        self.cfg.cross_repo_token):
             if secret:

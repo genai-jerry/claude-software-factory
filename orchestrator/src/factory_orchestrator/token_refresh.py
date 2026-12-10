@@ -68,6 +68,11 @@ class ConsoleTokenSource:
         entry = self._installations.get(f"{owner}/{repo}")
         return entry[0] if entry else None
 
+    def any_origin(self) -> str | None:
+        """The Compass origin when every registered repo names the same one."""
+        origins = {entry[0] for entry in self._installations.values()}
+        return next(iter(origins)) if len(origins) == 1 else None
+
     def mint(self, owner: str, repo: str) -> tuple[str, str | None]:
         """Return ``(token, expires_at_iso)``. Raises :class:`TokenRefreshError`."""
         key = f"{owner}/{repo}"

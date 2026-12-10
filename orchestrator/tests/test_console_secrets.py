@@ -70,84 +70,76 @@ def make_console_db(tmp_path, rows):
     return url
 
 
-def test_store_reads_and_decrypts_single_org(tmp_path):
+def test_store_reads_only_the_cross_repo_token(tmp_path):
+    # The org's Claude credentials may still be stored; no run uses them, so
+    # they are not even read (every run uses its starter's personal token).
     url = make_console_db(tmp_path, [
         ("org-1", "ANTHROPIC_API_KEY", "sk-ant-from-console"),
+        ("org-1", "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-org"),
         ("org-1", "FACTORY_CROSS_REPO_TOKEN", "ghp_cross"),
         ("org-1", "NOT_AN_AGENT_SECRET", "ignored"),
     ])
     store = ConsoleSecretStore(url, MASTER_KEY)
-    assert store.agent_secrets() == {"ANTHROPIC_API_KEY": "sk-ant-from-console",
-                                     "FACTORY_CROSS_REPO_TOKEN": "ghp_cross"}
+    assert store.agent_secrets() == {"FACTORY_CROSS_REPO_TOKEN": "ghp_cross"}
+    merged, from_console = apply_console_secrets({}, store)
+    assert "ANTHROPIC_API_KEY" not in merged and "CLAUDE_CODE_OAUTH_TOKEN" not in merged
+    assert from_console == {"FACTORY_CROSS_REPO_TOKEN"}
 
 
 def test_store_requires_org_choice_when_ambiguous(tmp_path):
     url = make_console_db(tmp_path, [
-        ("org-1", "ANTHROPIC_API_KEY", "a"),
-        ("org-2", "ANTHROPIC_API_KEY", "b"),
+        ("org-1", "FACTORY_CROSS_REPO_TOKEN", "a"),
+        ("org-2", "FACTORY_CROSS_REPO_TOKEN", "b"),
     ])
     with pytest.raises(SealedSecretError, match="CONSOLE_ORG"):
         ConsoleSecretStore(url, MASTER_KEY).agent_secrets()
     assert ConsoleSecretStore(url, MASTER_KEY, org="org-2").agent_secrets() == {
-        "ANTHROPIC_API_KEY": "b"}
+        "FACTORY_CROSS_REPO_TOKEN": "b"}
 
 
 def test_store_ttl_and_invalidate(tmp_path):
-    url = make_console_db(tmp_path, [("org-1", "ANTHROPIC_API_KEY", "v1-value")])
+    url = make_console_db(tmp_path, [("org-1", "FACTORY_CROSS_REPO_TOKEN", "v1-value")])
     store = ConsoleSecretStore(url, MASTER_KEY, ttl_seconds=3600)
-    assert store.agent_secrets()["ANTHROPIC_API_KEY"] == "v1-value"
+    assert store.agent_secrets()["FACTORY_CROSS_REPO_TOKEN"] == "v1-value"
     engine = sa.create_engine(url, future=True)
     with engine.begin() as cx:
         cx.execute(sa.text("UPDATE orchestrator_secrets SET encrypted_value = :s"),
                    {"s": seal("v2-value", MASTER_KEY)})
     # within TTL: cached
-    assert store.agent_secrets()["ANTHROPIC_API_KEY"] == "v1-value"
+    assert store.agent_secrets()["FACTORY_CROSS_REPO_TOKEN"] == "v1-value"
     store.invalidate()
-    assert store.agent_secrets()["ANTHROPIC_API_KEY"] == "v2-value"
+    assert store.agent_secrets()["FACTORY_CROSS_REPO_TOKEN"] == "v2-value"
 
 
-def test_placeholder_env_yields_to_console(tmp_path):
-    url = make_console_db(tmp_path, [("org-1", "ANTHROPIC_API_KEY", "console-key")])
-    store = ConsoleSecretStore(url, MASTER_KEY)
-    env = {"ANTHROPIC_API_KEY": "sk-dev-placeholder"}
-    merged, from_console = apply_console_secrets(env, store)
-    assert merged["ANTHROPIC_API_KEY"] == "console-key"
-    assert from_console == {"ANTHROPIC_API_KEY"}
-
-
-def test_dispatch_applies_oauth_and_clears_placeholder_api_key():
-    cfg = load_config({**BASE, "ANTHROPIC_API_KEY": "sk-dev-placeholder"})
-    assert not cfg.anthropic_api_key.usable()
-    applied = apply_runtime_agent_secrets(cfg, {"claude_code_oauth_token": "oauth-from-console"})
-    assert applied == ["CLAUDE_CODE_OAUTH_TOKEN"]
-    assert cfg.claude_code_oauth_token.reveal() == "oauth-from-console"
-    assert not cfg.anthropic_api_key.usable()
+def test_dispatch_never_applies_an_org_claude_token():
+    cfg = load_config({**BASE, "ANTHROPIC_API_KEY": ""})
+    applied = apply_runtime_agent_secrets(cfg, {"claude_code_oauth_token": "sk-ant-oat01-org",
+                                                "anthropic_api_key": "sk-ant-api-org"})
+    assert applied == []
+    assert not cfg.claude_code_oauth_token and not cfg.anthropic_api_key
 
 
 def test_env_wins_console_fills_gaps(tmp_path):
-    url = make_console_db(tmp_path, [
-        ("org-1", "ANTHROPIC_API_KEY", "console-key"),
-        ("org-1", "FACTORY_CROSS_REPO_TOKEN", "console-cross"),
-    ])
+    url = make_console_db(tmp_path, [("org-1", "FACTORY_CROSS_REPO_TOKEN", "console-cross")])
     store = ConsoleSecretStore(url, MASTER_KEY)
-    env = {"ANTHROPIC_API_KEY": "env-key", "FACTORY_CROSS_REPO_TOKEN": ""}
-    merged, from_console = apply_console_secrets(env, store)
-    assert merged["ANTHROPIC_API_KEY"] == "env-key"          # env wins
+    merged, from_console = apply_console_secrets({"FACTORY_CROSS_REPO_TOKEN": "env-cross"}, store)
+    assert merged["FACTORY_CROSS_REPO_TOKEN"] == "env-cross"   # env wins
+    assert from_console == set()
+    merged, from_console = apply_console_secrets({"FACTORY_CROSS_REPO_TOKEN": ""}, store)
     assert merged["FACTORY_CROSS_REPO_TOKEN"] == "console-cross"
     assert from_console == {"FACTORY_CROSS_REPO_TOKEN"}
 
 
-def test_config_valid_with_console_supplied_credential(tmp_path):
-    url = make_console_db(tmp_path, [("org-1", "ANTHROPIC_API_KEY", "console-key")])
+def test_config_valid_without_any_claude_credential(tmp_path):
+    url = make_console_db(tmp_path, [("org-1", "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-org")])
     env = {**BASE, "ANTHROPIC_API_KEY": ""}  # deployment sets no Anthropic credential
-    merged, from_console = apply_console_secrets(env, ConsoleSecretStore(url, MASTER_KEY))
+    merged, _ = apply_console_secrets(env, ConsoleSecretStore(url, MASTER_KEY))
     cfg = load_config(merged)
-    assert cfg.anthropic_api_key.reveal() == "console-key"
-    assert from_console == {"ANTHROPIC_API_KEY"}
+    assert not cfg.claude_code_oauth_token and not cfg.anthropic_api_key
 
 
 def test_refresh_updates_only_console_fields(tmp_path):
-    url = make_console_db(tmp_path, [("org-1", "ANTHROPIC_API_KEY", "old-key")])
+    url = make_console_db(tmp_path, [("org-1", "FACTORY_CROSS_REPO_TOKEN", "old-cross")])
     store = ConsoleSecretStore(url, MASTER_KEY, ttl_seconds=3600)
     env = {**BASE, "ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": "env-oauth"}
     merged, from_console = apply_console_secrets(env, store)
@@ -155,14 +147,14 @@ def test_refresh_updates_only_console_fields(tmp_path):
     engine = sa.create_engine(url, future=True)
     with engine.begin() as cx:
         cx.execute(sa.text("UPDATE orchestrator_secrets SET encrypted_value = :s"),
-                   {"s": seal("rotated-key", MASTER_KEY)})
+                   {"s": seal("rotated-cross", MASTER_KEY)})
     refresh_console_secrets(cfg, store, from_console)
-    assert cfg.anthropic_api_key.reveal() == "rotated-key"
+    assert cfg.cross_repo_token.reveal() == "rotated-cross"
     assert cfg.claude_code_oauth_token.reveal() == "env-oauth"  # env-set: untouched
 
 
 def test_refresh_survives_broken_console_db(tmp_path):
-    url = make_console_db(tmp_path, [("org-1", "ANTHROPIC_API_KEY", "key")])
+    url = make_console_db(tmp_path, [("org-1", "FACTORY_CROSS_REPO_TOKEN", "cross")])
     store = ConsoleSecretStore(url, MASTER_KEY)
     env = {**BASE, "ANTHROPIC_API_KEY": ""}
     merged, from_console = apply_console_secrets(env, store)
@@ -170,5 +162,5 @@ def test_refresh_survives_broken_console_db(tmp_path):
     store.engine = sa.create_engine("sqlite:///nonexistent-dir/x.db", future=True)
     store.invalidate()
     refresh_console_secrets(cfg, store, from_console)  # must not raise
-    assert cfg.anthropic_api_key.reveal() == "key"
-    assert isinstance(cfg.anthropic_api_key, Secret)
+    assert cfg.cross_repo_token.reveal() == "cross"
+    assert isinstance(cfg.cross_repo_token, Secret)

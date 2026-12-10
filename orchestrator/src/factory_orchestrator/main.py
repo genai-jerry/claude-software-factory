@@ -19,6 +19,7 @@ from .console_secrets import (
     apply_console_secrets,
     refresh_console_secrets,
 )
+from .credentials import CompassCredentials
 from .github_app import GitHubApp
 from .graph import Engine, Processor, build_graph, make_checkpointer, run_link_base
 from .guards import clear_in_progress, report_failure
@@ -43,11 +44,11 @@ def build_service():
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         force=False,
     )
-    # Agent secrets may live in the Compass's store (set through its
-    # UI, sealed in its database). Environment variables always win; the
-    # store fills what the deployment left unset, and those values are
-    # refreshed on the reconciler timer so a rotation in the Console reaches
-    # role runs without a redeploy.
+    # Org secrets (FACTORY_CROSS_REPO_TOKEN) may live in the Compass's store
+    # (set through its UI, sealed in its database). Environment variables
+    # always win; the store fills what the deployment left unset, and those
+    # values are refreshed on the reconciler timer. Claude credentials are not
+    # among them: every run fetches its starter's personal token from Compass.
     env = dict(os.environ)
     console_store = None
     from_console: set[str] = set()
@@ -57,10 +58,11 @@ def build_service():
             org=env.get("CONSOLE_ORG"))
         env, from_console = apply_console_secrets(env, console_store)
     cfg = load_config(env)
-    if not cfg.agent_credential_env():
+    if cfg.claude_code_oauth_token or cfg.anthropic_api_key:
         log.warning(
-            "no Anthropic credential at boot — role runs wait for Compass "
-            "to send one on POST /events, or for CONSOLE_DATABASE_URL")
+            "CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY are set but no longer used: "
+            "every Claude run uses the personal subscription token of the person who "
+            "started the work, fetched from Compass per run")
     ledger = Ledger(cfg.database_url)
     # Deployments on the placeholder App id cannot mint their own tokens; the
     # Console that dispatches their runs mints for them. Registration happens
@@ -88,7 +90,13 @@ def build_service():
                         # Compass database as the agent secrets.
                         mcp=store_from_env(env, dispatch_token=cfg.dispatch_token.reveal(),
                                            origin_of=app.console.console_origin if app.console else None))
+    # Whose Claude subscription each run uses: asked of Compass per run.
+    credentials = CompassCredentials(
+        cfg.dispatch_token.reveal(),
+        app.console.console_origin if app.console else None,
+        lambda: (app.console.any_origin() if app.console else None) or cfg.compass_url or None)
     engine = Engine(cfg, ledger, app, runner, default_probe(cfg),
+                    credentials=credentials,
                     transcript_dir=os.environ.get("TRANSCRIPT_DIR"),
                     # Compass → Models: the chains set in the Compass that dispatched the repo.
                     compass_models=CompassModels(cfg.dispatch_token.reveal(),

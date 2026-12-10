@@ -13,6 +13,7 @@ import base64
 
 from factory_orchestrator.ask import ASK_TOOLS, MODES, AskError, answer_question, check_images, named_sites
 from factory_orchestrator.config import load_config
+from factory_orchestrator.credentials import Credential, CredentialUnavailable, NeedsToken
 from factory_orchestrator.ledger import Ledger
 from factory_orchestrator.repo_cache import RepoCache
 from factory_orchestrator.role_runner import FactorySource, RoleRunner
@@ -46,8 +47,21 @@ def engine_for(tmp_path, on_run=RESULT, env=None):
     engine = SimpleNamespace(
         cfg=cfg, runner=runner, probe=lambda m: True,
         port=lambda o, r: FakeRepo(owner=o, repo=r),
-        app=SimpleNamespace(installation_token=lambda *a, **k: "ghs_secret"))
+        app=SimpleNamespace(installation_token=lambda *a, **k: "ghs_secret"),
+        credentials=AskerCredentials())
     return engine, out
+
+
+class AskerCredentials:
+    """Compass's answer for an ask: the asker's own subscription token."""
+
+    def __init__(self, token="sk-ant-oat01-asker-token"):
+        self.token = token
+        self.asked = []
+
+    def for_ask(self, ask_id, **kw):
+        self.asked.append((ask_id, kw))
+        return Credential(env={"CLAUDE_CODE_OAUTH_TOKEN": self.token}, user={"login": "asker"})
 
 
 def test_a_question_is_answered_in_a_read_only_session(tmp_path):
@@ -88,10 +102,62 @@ def test_an_empty_question_or_missing_credential_is_refused(tmp_path):
     with pytest.raises(AskError) as e:
         answer_question(engine, owner="o", repo="r", question="  ", context="")
     assert e.value.status == 400
-    engine.cfg = SimpleNamespace(agent_credential_env=lambda: {})
+    engine.credentials = None  # no Compass: nothing to answer with, and no fallback
     with pytest.raises(AskError) as e:
         answer_question(engine, owner="o", repo="r", question="why?", context="")
     assert e.value.status == 503 and "credential" in str(e.value)
+
+
+def test_an_ask_runs_on_the_askers_own_token_and_nothing_else(tmp_path):
+    # An org token in the environment must not reach the session.
+    engine, out = engine_for(tmp_path, env={"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-org-token",
+                                            "ANTHROPIC_API_KEY": "sk-ant-api-org-key"})
+    probed = []
+
+    class Probe:
+        def __call__(self, model):
+            return True
+
+        def bind(self, env):
+            probed.append(env)
+            return self
+
+    engine.probe = Probe()
+    answer_question(engine, owner="o", repo="r", question="why?", context="",
+                    ask_id="ask-1", console_url="https://compass.example")
+    assert engine.credentials.asked == [("ask-1", {"owner": "o", "repo": "r",
+                                                   "console_url": "https://compass.example"})]
+    env = next(out.glob("env-*.txt")).read_text()
+    assert "sk-ant-oat01-asker-token" in env
+    assert "org-token" not in env and "org-key" not in env
+    assert probed == [{"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-asker-token"}]
+
+
+def test_an_ask_waits_for_the_askers_token(tmp_path):
+    engine, out = engine_for(tmp_path)
+
+    class Waiting:
+        def for_ask(self, ask_id, **_):
+            raise NeedsToken("token", "Waiting for Jerry to add their subscription token",
+                             {"login": "jerry", "name": "Jerry"})
+    engine.credentials = Waiting()
+    with pytest.raises(AskError) as e:
+        answer_question(engine, owner="o", repo="r", question="why?", context="", ask_id="a1")
+    assert e.value.status == 409 and "Waiting for Jerry" in str(e.value)
+    assert not list(out.glob("argv-*.txt"))  # Claude never started
+
+
+def test_an_ask_fails_soft_when_compass_cannot_say_whose_token(tmp_path):
+    engine, out = engine_for(tmp_path)
+
+    class Down:
+        def for_ask(self, ask_id, **_):
+            raise CredentialUnavailable("Compass answered 502")
+    engine.credentials = Down()
+    with pytest.raises(AskError) as e:
+        answer_question(engine, owner="o", repo="r", question="why?", context="", ask_id="a1")
+    assert e.value.status == 503 and "Compass answered 502" in str(e.value)
+    assert not list(out.glob("argv-*.txt"))
 
 
 def test_a_usage_limit_is_named(tmp_path):

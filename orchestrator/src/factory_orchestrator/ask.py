@@ -3,8 +3,10 @@
 The Console's thread view lets someone ask "why is this blocked?" or "what
 does this change touch?". The Console cannot call the model itself on a
 subscription login (an OAuth token authenticates the Claude CLI, not the API),
-but this server already has the CLI, the agent credential and a copy of every
-repo, so the question comes here.
+but this server already has the CLI and a copy of every repo, so the
+question comes here. It is answered on the Claude subscription of the person
+who asked it: Compass is asked for that person's token by the ask's id
+(credentials.py), and there is no fallback to any other credential.
 
 The session is read-only: it can read files and run `git log/show/diff/blame`
 in a throwaway checkout, and nothing else. No `gh`, no writes, no GitHub
@@ -46,9 +48,10 @@ from typing import Any
 
 from .claude_stream import TOKEN_KEYS
 from .config import agent_path
+from .credentials import Credential, CredentialUnavailable, NeedsToken, NoCredentials
 from .github_app import TokenUnavailableError
 from .mcp_tools import McpWiring, from_payload, wire
-from .models import ModelResolutionError, load_models_config, resolve_model
+from .models import ModelResolutionError, bind_probe, load_models_config, resolve_model
 from .reconcile import usage_limit_error
 
 log = logging.getLogger("factory-orchestrator.ask")
@@ -496,6 +499,23 @@ def _record_usage(engine, *, owner: str, repo: str, mode: str, model: str,
         log.warning("ask: could not record usage in the ledger", exc_info=True)
 
 
+def ask_credential(engine, ask_id: str | None, *, owner: str = "", repo: str = "",
+                   console_url: str | None = None) -> Credential:
+    """The Claude credential of the person who asked: Compass names it by the ask's id.
+
+    409 when that person has no subscription token in Compass yet; 503 when
+    Compass cannot be asked. Never any other credential.
+    """
+    source = getattr(engine, "credentials", None) or NoCredentials()
+    try:
+        return source.for_ask(ask_id, owner=owner or None, repo=repo or None,
+                              console_url=console_url or None)
+    except NeedsToken as e:
+        raise AskError(e.message, 409) from e
+    except CredentialUnavailable as e:
+        raise AskError(f"{e}. Try again in a moment.", 503) from e
+
+
 def answer_question(engine, *, owner: str, repo: str, question: str, context: str,
                     branch: str | None = None, instructions: str | None = None,
                     images: list[dict[str, Any]] | None = None,
@@ -504,7 +524,9 @@ def answer_question(engine, *, owner: str, repo: str, question: str, context: st
                     conversation: str | None = None,
                     session: str | None = None,
                     mcp_servers: list[dict[str, Any]] | None = None,
-                    models: list[str] | None = None) -> dict[str, Any]:
+                    models: list[str] | None = None,
+                    ask_id: str | None = None,
+                    console_url: str | None = None) -> dict[str, Any]:
     """Run one read-only Claude session; the answer, model, usage and session.
 
     With `conversation` the workspace is kept between calls and brought level
@@ -532,11 +554,8 @@ def answer_question(engine, *, owner: str, repo: str, question: str, context: st
         raise AskError(f"The question is over {max_question} characters.", 400)
     files = check_images(images)
     wanted = check_repos(repos, owner, repo)
-    cfg, runner = engine.cfg, engine.runner
-    if not cfg.agent_credential_env():
-        raise AskError("The factory has no Claude credential to answer with. Store "
-                       "CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY in the Console's "
-                       "settings.", 503)
+    runner = engine.runner
+    credential = ask_credential(engine, ask_id, owner=owner, repo=repo, console_url=console_url)
     try:
         # Compass → Models sends the chain for this kind of conversation; without
         # one the repo's file decides (a new product has none: the default).
@@ -544,7 +563,7 @@ def answer_question(engine, *, owner: str, repo: str, question: str, context: st
             config: dict[str, Any] = {"ask": models}
         else:
             config = {} if blank else load_models_config(engine.port(owner, repo))
-        model = resolve_model("ask", config, engine.probe).model
+        model = resolve_model("ask", config, bind_probe(engine.probe, credential.env)).model
     except ModelResolutionError as e:
         raise AskError(str(e), 503) from e
 
@@ -608,7 +627,7 @@ def answer_question(engine, *, owner: str, repo: str, question: str, context: st
                 if sib["ok"]:
                     common += ["--add-dir", str(sib["path"])]
             env = {"PATH": agent_path(), "HOME": str(home), "OPENSPEC_TELEMETRY": "0",
-                   "GIT_TERMINAL_PROMPT": "0", **cfg.agent_credential_env()}
+                   "GIT_TERMINAL_PROMPT": "0", **credential.env}
             started = time.monotonic()
 
             # The prompt goes in on stdin, as the roles' do (role_runner):
