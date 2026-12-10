@@ -230,6 +230,9 @@ jobs:
           DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
           FACTORY_CROSS_REPO_TOKEN: ${{ secrets.FACTORY_CROSS_REPO_TOKEN }}
           PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
+          # Where runs fetch their starter's personal token from, from boot on (before
+          # Compass has dispatched anything). Override with the COMPASS_URL variable.
+          COMPASS_URL: ${{ vars.COMPASS_URL || 'https://compass.genaipeople.com' }}
           CLAIMED_REPOS: ${{ vars.CLAIMED_REPOS }}
           FACTORY_REPO_VAR: ${{ vars.FACTORY_REPO }}
           FACTORY_REF_VAR: ${{ vars.FACTORY_REF }}
@@ -239,7 +242,7 @@ jobs:
           key: ${{ secrets.DEPLOY_KEY }}
           timeout: 60s
           command_timeout: 30m
-          envs: ORCHESTRATOR_HOST,GH_APP_ID,GH_APP_PRIVATE_KEY_B64,GH_WEBHOOK_SECRET,ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,DISPATCH_TOKEN,FACTORY_CROSS_REPO_TOKEN,PUBLIC_BASE_URL,CLAIMED_REPOS,FACTORY_REPO_VAR,FACTORY_REF_VAR,IMAGE_TAR
+          envs: ORCHESTRATOR_HOST,GH_APP_ID,GH_APP_PRIVATE_KEY_B64,GH_WEBHOOK_SECRET,ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,DISPATCH_TOKEN,FACTORY_CROSS_REPO_TOKEN,PUBLIC_BASE_URL,COMPASS_URL,CLAIMED_REPOS,FACTORY_REPO_VAR,FACTORY_REF_VAR,IMAGE_TAR
           script: |
             set -euo pipefail
 
@@ -278,7 +281,7 @@ jobs:
             chmod 600 .env
             for KEY in ORCHESTRATOR_HOST PUBLIC_BASE_URL GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY_B64 \
                        GITHUB_WEBHOOK_SECRET DISPATCH_TOKEN ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN \
-                       FACTORY_CROSS_REPO_TOKEN CLAIMED_REPOS FACTORY_REPO FACTORY_REF DATABASE_URL; do
+                       FACTORY_CROSS_REPO_TOKEN COMPASS_URL CLAIMED_REPOS FACTORY_REPO FACTORY_REF DATABASE_URL; do
               VALUE="${!KEY-}"
               [ -z "$VALUE" ] && continue
               TMP="$(mktemp)"
