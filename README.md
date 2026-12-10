@@ -143,7 +143,9 @@ the factory. For a step-by-step walkthrough of every install step, see
 - A GitHub repository you can add Actions secrets to.
 - Node.js 20.19+ (for OpenSpec and the label script).
 - [Claude Code](https://code.claude.com) on any machine where you run roles by hand.
-- An `ANTHROPIC_API_KEY`, or a `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`.
+- An `ANTHROPIC_API_KEY`, or a `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`
+  (for the Actions engine; under the orchestrator each person saves their own
+  subscription token in Compass instead, FACTORY.md §2e).
 - The [Claude GitHub App](https://github.com/apps/claude) installed on that
   repository. Agent jobs use it to comment on issues and open PRs.
 

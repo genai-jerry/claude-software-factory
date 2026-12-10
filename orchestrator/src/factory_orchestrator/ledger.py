@@ -62,7 +62,7 @@ runs = sa.Table(
     sa.Column("model_fallbacks", sa.Text),
     sa.Column("started_at", sa.DateTime(timezone=True), nullable=False),
     sa.Column("finished_at", sa.DateTime(timezone=True)),
-    sa.Column("outcome", sa.String(20)),          # success | no_op | error | timeout
+    sa.Column("outcome", sa.String(20)),          # success | no_op | error | timeout | needs-token
     sa.Column("guards", sa.Text),                  # JSON: snapshot/no-op guard details
     sa.Column("transcript_path", sa.Text),
     sa.Column("error", sa.Text),

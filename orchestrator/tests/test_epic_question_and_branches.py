@@ -27,7 +27,15 @@ from factory_orchestrator.router import RepoConfig, Router
 
 from .fake_repo import FakeRepo
 from .test_config import BASE
-from .test_graph import APPROVERS, ConfiguredRepo, FakeApp, ScriptedRunner, graph_with, issue
+from .test_graph import (
+    APPROVERS,
+    ConfiguredRepo,
+    FakeApp,
+    FakeCredentials,
+    ScriptedRunner,
+    graph_with,
+    issue,
+)
 
 EPICS_ON = {"staging": "staging", "required": True, "auto_create": True, "epics": True}
 AGENT = "<!-- factory-agent -->"
@@ -216,7 +224,8 @@ def test_a_dispatch_run_makes_sure_of_the_sibling_branch_first(tmp_path):
     engine = Engine(cfg, Ledger(cfg.database_url), FakeApp(api),
                     Runner(api, {"dispatch": lambda w, n: w.create_comment(n, SUMMARY)}),
                     probe=lambda m: True, transcript_dir=str(tmp_path / "tr"),
-                    port_factory=lambda o, r: ports[f"{o}/{r}"])
+                    port_factory=lambda o, r: ports[f"{o}/{r}"],
+                    credentials=FakeCredentials())
     (tmp_path / "tr").mkdir(exist_ok=True)
     graph = build_graph(engine, checkpointer=SqliteSaver(
         sqlite3.connect(":memory:", check_same_thread=False)))

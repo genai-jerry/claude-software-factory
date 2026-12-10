@@ -38,8 +38,9 @@ verification, idempotency ledger, queue, `/runs`, `/healthz`) is fully
 exercisable before any real registration. For the full loop on a laptop:
 
 1. Copy `.env.example` → `.env` and fill in a real GitHub App
-   (`GITHUB_APP_PRIVATE_KEY_B64` = `base64 -w0 < key.pem`) and an Anthropic
-   credential. Set `FACTORY_LOCAL_PATH` to your factory checkout to skip the
+   (`GITHUB_APP_PRIVATE_KEY_B64` = `base64 -w0 < key.pem`). Claude runs use
+   the personal subscription token of whoever started the work, from the
+   Compass that dispatches the repo (see *Claude credentials* below). Set `FACTORY_LOCAL_PATH` to your factory checkout to skip the
    factory clone while iterating on role prompts.
 2. GitHub cannot reach `localhost`, so bridge webhooks with
    [smee.io](https://smee.io): create a channel, set it as the App's webhook
@@ -104,7 +105,8 @@ redeploy.
    | Variable | Meaning |
    |---|---|
    | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET` | the App identity |
-   | `ANTHROPIC_API_KEY` **or** `CLAUDE_CODE_OAUTH_TOKEN` | optional at boot; Console can forward these on `/events` |
+   | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` | **not used.** Every Claude run uses the personal subscription token of the person who started the work, fetched from Compass per run (below). Leave them unset; if set, they are ignored (and only redacted from logs) |
+   | `COMPASS_URL` | optional — the Compass this orchestrator serves, for credential lookups before any dispatch has named it (a reconcile restart right after boot, a Shape question with no repository). A dispatch's `console_url` wins |
    | `DATABASE_URL` | `postgresql+psycopg://…` (or `sqlite:///…` for a single-repo install) |
    | `PUBLIC_BASE_URL` | where this service is reachable — failure comments link `<base>/runs/<id>` |
    | `FACTORY_REPO`, `FACTORY_REF` | the factory source for FACTORY.md + role prompts (pin like the Actions stub pins `@v1`) |
@@ -112,21 +114,53 @@ redeploy.
    | `DISPATCH_TOKEN` | bearer token for the manual `/dispatch` endpoint |
    | `FACTORY_CROSS_REPO_TOKEN` | optional estate-wide PAT, same role as in Actions |
    | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY` | optional — set them and LangGraph traces to LangSmith, unset and nothing changes |
-   | `CONSOLE_DATABASE_URL`, `CONSOLE_MASTER_KEY`, `CONSOLE_ORG` | optional — read agent secrets the Compass retained (below) |
+   | `CONSOLE_DATABASE_URL`, `CONSOLE_MASTER_KEY`, `CONSOLE_ORG` | optional — read `FACTORY_CROSS_REPO_TOKEN` from the Compass's store (below) |
 
-### Agent secrets from the Compass
+### Claude credentials: each person's own subscription
 
-Agent secrets entered in the Compass (`software-factory-view`) —
-`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `FACTORY_CROSS_REPO_TOKEN`
-— are written through to each repo's GitHub Actions secrets *and retained*,
+No Claude run uses an organisation-wide token. Before every role run the
+orchestrator calls `GET <compass>/api/orchestrator/credential?repo=<owner/name>&issue=<n>`
+(and `?ask=<id>` before every `/ask` or `/asks`), with the `DISPATCH_TOKEN`
+as bearer, and gets the token of the person who started that work:
+
+- **200** `{env, user}` — `env` goes into that run's `claude -p` process
+  only (not the test command, git or gh) and is dropped when the run ends.
+  The model probe runs on it too; a model one person's plan reaches is not
+  assumed for another's.
+- **409** — the owner has no token yet (`missing: token`) or the work has no
+  owner (`missing: owner`). The run does not start and no label changes. The
+  ledger records a run with outcome `needs-token` and Compass's message; a
+  later attempt during the same wait refreshes that row instead of adding
+  one. The issue gets one comment, marked `<!-- factory-needs-token -->`,
+  naming who it waits for. An ask answers 409 with the same message.
+- **Anything else** (no Compass known yet, unreachable, 5xx, 404 from an
+  older Compass): the run is recorded as an error starting
+  `Could not get a Claude credential from Compass`, with no comment. The
+  reconciler retries it like an interrupted run and never counts it as a
+  failure. An ask answers 503.
+
+The run resumes when Compass starts it again after the token is saved (its
+usual dispatch), or on the reconciler sweep: a `needs-token` row is retried
+every 30 minutes while the issue still sits where the run found it. Neither
+kind of row counts toward the retry cap or the "changed nothing" guard.
+
+**Deploy order:** deploy the Compass that serves
+`/api/orchestrator/credential` (and has the owner's token saved) before this
+orchestrator, or every run waits as "unavailable" until it does.
+
+### Org secrets from the Compass
+
+Org secrets entered in the Compass (`software-factory-view`) are written
+through to each repo's GitHub Actions secrets *and retained*,
 sealed in the Console's `orchestrator_secrets` table. Point the
 orchestrator at that store with `CONSOLE_DATABASE_URL` (the Console's
 Postgres) and `CONSOLE_MASTER_KEY` (the same key the Console seals with;
 `CONSOLE_ORG` only when the Console hosts more than one org), and:
 
-- values the deployment did not set by env come from the store — you can
-  drop the Anthropic credential from the deploy secrets entirely and manage
-  it in the Console UI instead;
+- only `FACTORY_CROSS_REPO_TOKEN` is read from it. The org's
+  `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` rows are not read or used
+  (runs use personal tokens, above);
+- values the deployment did not set by env come from the store;
 - env vars always win when both are set;
 - rotations in the Console reach role runs on the next refresh cycle
   (reconciler timer, ~15 min; restart to force) — no redeploy;
@@ -159,8 +193,8 @@ One-time setup:
    - **Secrets** (same SSH trio as Console): `DEPLOY_HOST`, `DEPLOY_USER`,
      `DEPLOY_KEY`, `FACTORY_GH_APP_ID`, `FACTORY_GH_APP_PRIVATE_KEY_B64`
      (`base64 -i app.pem`), `FACTORY_GH_WEBHOOK_SECRET` (GitHub forbids
-     names starting `GITHUB_`), `DISPATCH_TOKEN`. Anthropic credentials are
-     optional here if the Compass forwards them on `POST /events`.
+     names starting `GITHUB_`), `DISPATCH_TOKEN`. No Anthropic credential: runs use
+     personal tokens from Compass.
    - **Variables**: `PUBLIC_BASE_URL` (required, e.g.
      `https://factory.genaipeople.com`), optional `CLAIMED_REPOS`,
      `FACTORY_REPO`, `FACTORY_REF` (default this repo `@v1`).

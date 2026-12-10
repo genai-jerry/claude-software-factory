@@ -128,7 +128,7 @@ async def test_dispatch_requires_token(service):
     await with_client(app, go)
 
 
-async def test_dispatch_applies_claude_token_without_storing_it(service):
+async def test_dispatch_ignores_an_org_claude_token_and_stores_none(service):
     cfg, ledger, _, app = service
 
     async def go(client):
@@ -138,7 +138,8 @@ async def test_dispatch_applies_claude_token_without_storing_it(service):
                   "claude_code_oauth_token": "oauth-from-console"},
             headers={"authorization": "Bearer op-token"})
         assert r.status_code == 200
-        assert cfg.claude_code_oauth_token.reveal() == "oauth-from-console"
+        # Runs use their starter's personal token from Compass, never this one.
+        assert cfg.claude_code_oauth_token.reveal() != "oauth-from-console"
         row = ledger.get_delivery(r.json()["dispatch_id"])
         assert row is not None
         assert "oauth-from-console" not in row["payload"]
@@ -226,7 +227,7 @@ async def test_events_processed_and_redelivery_noop(service):
     await with_client(app, go)
 
 
-async def test_events_applies_claude_token_without_storing_it(service):
+async def test_events_ignores_an_org_claude_token_and_stores_none(service):
     cfg, ledger, _, app = service
 
     async def go(client):
@@ -237,7 +238,8 @@ async def test_events_applies_claude_token_without_storing_it(service):
                   "github_token": "ghs_from_console"},
             headers={"authorization": "Bearer op-token"})
         assert r.status_code == 200
-        assert cfg.claude_code_oauth_token.reveal() == "oauth-from-console"
+        # Runs use their starter's personal token from Compass, never this one.
+        assert cfg.claude_code_oauth_token.reveal() != "oauth-from-console"
         row = ledger.get_delivery("g-secret")
         assert row is not None
         stored = row["payload"]

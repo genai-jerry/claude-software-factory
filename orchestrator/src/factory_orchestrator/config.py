@@ -63,8 +63,10 @@ class Config:
     github_app_id: str
     github_app_private_key: Secret
     github_webhook_secret: Secret
-    # Anthropic credential for role runs. Optional at boot: Console forwards
-    # a token on POST /events, or CONSOLE_DATABASE_URL fills these later.
+    # Organisation-wide Anthropic credentials. No longer used for any Claude
+    # run: every run uses the personal subscription token of the person who
+    # started the work, fetched from Compass per run (credentials.py). Kept
+    # only so a value still set in the environment is redacted from logs.
     anthropic_api_key: Secret
     claude_code_oauth_token: Secret
     # Where execution bookkeeping lives. sqlite:///... or postgresql+psycopg://...
@@ -94,16 +96,10 @@ class Config:
     # over them: the epic lives in the coordination repo and its sub-issues do
     # not, so "the epic's own repo" is not where all of its tasks are.
     claimed_repos: tuple[str, ...] = ()
-
-    def agent_credential_env(self) -> dict[str, str]:
-        """Env for the Claude CLI. OAuth wins: Claude Code prefers
-        ANTHROPIC_API_KEY when both are set, and a Max subscription (Opus)
-        lives on CLAUDE_CODE_OAUTH_TOKEN."""
-        if self.claude_code_oauth_token.usable():
-            return {"CLAUDE_CODE_OAUTH_TOKEN": self.claude_code_oauth_token.reveal()}
-        if self.anthropic_api_key.usable():
-            return {"ANTHROPIC_API_KEY": self.anthropic_api_key.reveal()}
-        return {}
+    # The Compass this orchestrator serves, for the calls made before any
+    # dispatch has named it (a reconcile restart right after boot, a Shape
+    # question about a new product). Optional: a dispatch's console_url wins.
+    compass_url: str = ""
 
     def __post_init__(self) -> None:
         if not self.github_app_id:
@@ -179,4 +175,5 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         dispatch_token=Secret(e.get("DISPATCH_TOKEN", "")),
         cross_repo_token=Secret(e.get("FACTORY_CROSS_REPO_TOKEN", "")),
         claimed_repos=_claimed_repos(e.get("CLAIMED_REPOS", "")),
+        compass_url=e.get("COMPASS_URL", "").strip().rstrip("/"),
     )

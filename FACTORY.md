@@ -316,6 +316,8 @@ Prerequisites (per repo):
 - **Secret** `ANTHROPIC_API_KEY` (or `CLAUDE_CODE_OAUTH_TOKEN` from
   `claude setup-token` for Claude subscription billing) in Settings → Secrets
   and variables → Actions. The workflow fails with a clear message if missing.
+  This is for the Actions engine only. The orchestrator (§2e) uses no such
+  secret: each run uses its owner's personal token from Compass.
 - **Secret** `FACTORY_CROSS_REPO_TOKEN` (recommended; required for multi-repo
   epics run from Actions): a fine-grained PAT covering every repo in the
   estate, with read/write on **Issues, Contents and Pull requests**
@@ -610,6 +612,52 @@ on the task (a fix round after review) continues it rather than starting
 over. `GET
 /environments` lists them for the Compass.
 Picture and details: the wiki's *Repo Workspaces* sheet.
+
+### Whose Claude subscription runs the work
+
+Under the orchestrator, every Claude run uses **one person's own
+subscription token**, never an organisation-wide one. Each Compass user saves
+their own token (the `claude setup-token` value) in Compass.
+
+- **Factory runs on an issue** use the token of the person who started the
+  work: whoever opened the epic or standalone issue through Compass, else
+  the Compass user who is its GitHub author. Tasks, test cases, bugs and
+  fixes use their epic's owner.
+- **Questions and conversations** (Ask, Shape, Investigate, test chat) use
+  the token of the person asking.
+- Before each run the orchestrator asks Compass for that token
+  (`GET /api/orchestrator/credential`) and gives it to that one `claude -p`
+  process only: not to the test command, git or `gh`, and not kept after
+  the run. The model check before a run uses the same token.
+- **No token, no run.** If the owner has not saved a token, or the work has
+  no owner in Compass, the run does not start. Its ledger row has the
+  outcome `needs-token`, the issue gets one comment ("Waiting for *name* to
+  add their Claude subscription token in Compass"), and no label changes.
+  Compass shows the wait and tells the owner. When the token is saved,
+  Compass starts the work again; the reconciler also retries a waiting role
+  every 30 minutes. A wait never counts as a failure, so it cannot trip the
+  "stopped retrying" or "changed nothing" guards.
+- **Compass unreachable** (or answering 5xx): the run does not start and
+  is retried like an interrupted one, with no comment. There is no fallback
+  to any other credential.
+
+The org-wide `CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY` (in the
+orchestrator's environment, in the Compass secret store, or sent on
+`/dispatch`) is no longer used for any run, and the orchestrator starts
+without one.
+
+**The Actions engine is not covered yet.** The reusable workflow (§2a) still
+runs Claude on the `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` Actions
+secret the caller passes. Fetching the owner's token from Compass would need
+the workflow to reach Compass and prove which repository it runs for, and
+the caller stub passes neither a Compass address nor any credential Compass
+accepts (only the two Anthropic secrets and `FACTORY_CROSS_REPO_TOKEN`).
+Handing every repo the orchestrator's `DISPATCH_TOKEN` would let any
+workflow read any person's token, so it is not done. A safe route is for
+Compass to accept the workflow's GitHub OIDC token (the workflow already
+has `id-token: write`) and check its `repository` claim, with the Compass
+address as a repository variable. Until then, a repo that must run only on
+personal tokens should use the `langgraph` engine.
 
 ## 3. Label state machine
 
@@ -1752,7 +1800,9 @@ on and this section becomes defence-in-depth rather than the primary control.
    after a factory upgrade that adds labels — the four `factory:bug*` labels
    are the newest (§4c).
 3. **Secrets** — add `ANTHROPIC_API_KEY` *or* `CLAUDE_CODE_OAUTH_TOKEN` as a
-   **repository** secret (Settings → Secrets and variables → Actions).
+   **repository** secret (Settings → Secrets and variables → Actions). The
+   Actions engine needs it; a repo on the orchestrator does not, because
+   each person saves their own subscription token in Compass (§2e).
    Environment secrets do *not* reach jobs that don't declare `environment:`,
    which is a common first-run failure. Add `FACTORY_CROSS_REPO_TOKEN` too if
    the estate has more than one repo (§2a).

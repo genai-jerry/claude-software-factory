@@ -64,6 +64,8 @@ cat > "$out/prompt-$n.txt"
 printf '%s\\n' "$@" > "$out/argv-$n.txt"
 pwd > "$out/cwd-$n.txt"
 echo "GH_TOKEN=$GH_TOKEN" > "$out/env-$n.txt"
+echo "CLAUDE_CODE_OAUTH_TOKEN=$CLAUDE_CODE_OAUTH_TOKEN" >> "$out/env-$n.txt"
+echo "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY" >> "$out/env-$n.txt"
 {hook_line}
 sleep {sleep}
 echo "fake transcript with $GH_TOKEN inside"

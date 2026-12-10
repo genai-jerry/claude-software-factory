@@ -1,8 +1,7 @@
-"""Agent credentials from the Compass's secret store.
+"""Org secrets from the Compass's secret store.
 
-The Console (software-factory-view) retains the agent secrets set through
-its UI — ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, FACTORY_CROSS_REPO_TOKEN
-— in its `orchestrator_secrets` table, sealed with CONSOLE_MASTER_KEY using
+The Console (software-factory-view) retains the org secrets set through
+its UI in its `orchestrator_secrets` table, sealed with CONSOLE_MASTER_KEY using
 its envelope format (`v1.<iv b64>.<tag b64>.<ct b64>`, AES-256-GCM, 32-byte
 base64 master key). The Actions engine reads the same values from GitHub
 Actions secrets, which the Console writes through; Actions secrets cannot be
@@ -13,6 +12,12 @@ store only fills what the deployment left unset. Values are re-read on a
 TTL, so rotating a secret in the Console reaches the orchestrator without a
 redeploy — mirroring how the Console's own worker re-reads its credential
 store per job.
+
+Only FACTORY_CROSS_REPO_TOKEN is taken from here now. The org's Claude
+credentials (ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN) may still sit in
+the table, but no run uses them: every Claude run uses the personal
+subscription token of the person who started the work, fetched from Compass
+for that run (credentials.py). They are not even decrypted.
 """
 
 from __future__ import annotations
@@ -29,7 +34,9 @@ from .config import is_usable_credential
 
 log = logging.getLogger("factory-orchestrator.console-secrets")
 
-AGENT_SECRETS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "FACTORY_CROSS_REPO_TOKEN")
+AGENT_SECRETS = ("FACTORY_CROSS_REPO_TOKEN",)
+#: Org Claude credentials that are no longer read or applied for any run.
+RETIRED_SECRETS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 
 
 class SealedSecretError(ValueError):
@@ -147,10 +154,8 @@ def refresh_console_secrets(cfg, store: ConsoleSecretStore, from_console: set[st
     except Exception:  # noqa: BLE001 - a flaky console DB must not kill the sweep
         log.warning("could not refresh Console secrets - keeping current values", exc_info=True)
         return
-    field_of = {"ANTHROPIC_API_KEY": "anthropic_api_key",
-                "CLAUDE_CODE_OAUTH_TOKEN": "claude_code_oauth_token",
-                "FACTORY_CROSS_REPO_TOKEN": "cross_repo_token"}
-    for name in from_console:
+    field_of = {"FACTORY_CROSS_REPO_TOKEN": "cross_repo_token"}
+    for name in from_console & set(field_of):
         value = secrets.get(name, "")
         if value and getattr(cfg, field_of[name]).reveal() != value:
             setattr(cfg, field_of[name], Secret(value))
@@ -158,25 +163,17 @@ def refresh_console_secrets(cfg, store: ConsoleSecretStore, from_console: set[st
 
 
 def apply_runtime_agent_secrets(cfg, body: dict) -> list[str]:
-    """Apply Console-supplied agent tokens for this process.
+    """Ignore any org Claude credential a caller still sends.
 
-    /dispatch carries the org's retained Claude credential so a local
-    orchestrator (no CONSOLE_DATABASE_URL) still uses the token the
-    operator stored in the Console. Tokens are not copied into the
-    delivery payload — the ledger must not hold them.
+    An older Compass sends the org's Claude token on /dispatch, /events and
+    /ask. It is no longer applied: each run fetches the personal token of the
+    person who started the work (credentials.py). Returns the names it
+    ignored, for the log line; nothing is stored.
     """
-    from .config import Secret
-    applied: list[str] = []
-    key = body.get("anthropic_api_key")
-    oauth = body.get("claude_code_oauth_token")
-    if isinstance(key, str) and is_usable_credential(key):
-        cfg.anthropic_api_key = Secret(key)
-        applied.append("ANTHROPIC_API_KEY")
-    if isinstance(oauth, str) and is_usable_credential(oauth):
-        cfg.claude_code_oauth_token = Secret(oauth)
-        applied.append("CLAUDE_CODE_OAUTH_TOKEN")
-        if not cfg.anthropic_api_key.usable():
-            cfg.anthropic_api_key = Secret("")
-    if applied:
-        log.info("agent secrets from dispatch: %s", ", ".join(applied))
-    return applied
+    ignored = [name for name, key in (("ANTHROPIC_API_KEY", "anthropic_api_key"),
+                                      ("CLAUDE_CODE_OAUTH_TOKEN", "claude_code_oauth_token"))
+               if isinstance(body.get(key), str) and body.get(key)]
+    if ignored:
+        log.info("ignored org Claude credential(s) sent by the caller: %s "
+                 "(runs use the starter's personal token)", ", ".join(ignored))
+    return []

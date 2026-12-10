@@ -27,10 +27,8 @@ def test_boots_without_anthropic_credential():
     cfg = load_config({**BASE, "ANTHROPIC_API_KEY": ""})
     assert not cfg.anthropic_api_key
     assert not cfg.claude_code_oauth_token
-    assert cfg.agent_credential_env() == {}
-    oauth = load_config({**BASE, "ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": "oauth"})
-    assert oauth.claude_code_oauth_token
-    assert oauth.agent_credential_env() == {"CLAUDE_CODE_OAUTH_TOKEN": "oauth"}
+    # There is no org credential for runs any more: each run asks Compass.
+    assert not hasattr(cfg, "agent_credential_env")
 
 
 def test_invalid_factory_repo_rejected():
@@ -55,11 +53,10 @@ def test_secret_reveal_and_bool():
     assert bool(s) and not bool(Secret(""))
 
 
-def test_agent_credential_env_oauth_wins_over_api_key():
-    cfg = load_config({**BASE, "CLAUDE_CODE_OAUTH_TOKEN": "oauth-max"})
-    assert cfg.agent_credential_env() == {"CLAUDE_CODE_OAUTH_TOKEN": "oauth-max"}
-    api_only = load_config(BASE)
-    assert api_only.agent_credential_env() == {"ANTHROPIC_API_KEY": "sk-ant-secret"}
+def test_compass_url_is_optional_and_trimmed():
+    assert load_config(BASE).compass_url == ""
+    assert load_config({**BASE, "COMPASS_URL": " https://compass.example/ "}).compass_url == \
+        "https://compass.example"
 
 
 def test_placeholder_key_is_not_usable():

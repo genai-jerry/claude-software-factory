@@ -44,7 +44,8 @@ Copy `config.local.env` values in place (used by `./deploy.sh`), or
 | `GITHUB_APP_ID` | your orchestrator GitHub App | for real GitHub events |
 | `GITHUB_APP_PRIVATE_KEY_B64` | the App PEM, base64: `base64 -w0 < key.pem` | for real GitHub events |
 | `GITHUB_WEBHOOK_SECRET` | the App's webhook secret | yes (default `dev-webhook-secret`) |
-| `ANTHROPIC_API_KEY` **or** `CLAUDE_CODE_OAUTH_TOKEN` | credential for role runs | yes — or via the Console store below |
+| `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` | not used by the orchestrator: each run uses the personal subscription token of the person who started it, fetched from Compass (`orchestrator/README.md`, *Claude credentials*) | no |
+| `COMPASS_URL` | the Compass to ask for those tokens before any dispatch names it | optional |
 | `PUBLIC_BASE_URL` | where the service is reachable | default `http://localhost:8080` |
 | `FACTORY_REPO` / `FACTORY_REF` | source of FACTORY.md + role prompts | defaults are fine |
 | `FACTORY_LOCAL_PATH` | use your local factory checkout instead of cloning | optional, handy in dev |
@@ -109,10 +110,11 @@ connected in the UI (Onboarding).
 ## 3. Wiring them together (Console-managed secrets)
 
 Agent secrets entered in the Console (Settings → secrets, or the per-repo
-onboarding step) — `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`,
-`FACTORY_CROSS_REPO_TOKEN` — are written through to GitHub Actions **and
-retained encrypted** in the Console's database. Point the orchestrator at
-that store and you can stop putting the Anthropic key in its env at all:
+onboarding step) are written through to GitHub Actions **and retained
+encrypted** in the Console's database. The orchestrator reads only
+`FACTORY_CROSS_REPO_TOKEN` from that store: Claude runs use each person's own
+subscription token, which the orchestrator asks Compass for per run. Point
+the orchestrator at the store like this:
 
 ```bash
 # in the orchestrator's .env / config.local.env

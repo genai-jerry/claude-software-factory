@@ -129,7 +129,6 @@ def test_the_reason_is_one_line_with_secrets_masked():
 
 
 def test_the_default_probe_records_why_it_failed(monkeypatch):
-    cfg = type("Cfg", (), {"agent_credential_env": lambda self: {"CLAUDE_CODE_OAUTH_TOKEN": "t"}})()
     outcomes = {
         "refused": subprocess.CompletedProcess([], 1, stdout="API Error: model not available\n", stderr=""),
         "ok": subprocess.CompletedProcess([], 0, stdout="OK", stderr=""),
@@ -141,11 +140,31 @@ def test_the_default_probe_records_why_it_failed(monkeypatch):
             raise subprocess.TimeoutExpired(argv, 120)
         return outcomes[model]
     monkeypatch.setattr(subprocess, "run", fake_run)
-    probe = default_probe(cfg)
+    probe = default_probe().bind({"CLAUDE_CODE_OAUTH_TOKEN": "t"})
     assert probe("refused") is False and probe("slow") is False and probe("ok") is True
     assert probe.reasons["refused"] == "Claude refused it (exit 1): API Error: model not available"
     assert "120 seconds" in probe.reasons["slow"]
     assert "ok" not in probe.reasons
 
-    none = default_probe(type("Cfg", (), {"agent_credential_env": lambda self: {}})())
+    none = default_probe()  # unbound: the process has no credential of its own
     assert none("x") is False and "no Claude credential" in none.reasons["x"]
+
+
+def test_the_probe_uses_the_runs_credential_and_remembers_per_credential(monkeypatch):
+    seen = []
+
+    def fake_run(argv, *, env, **_):
+        seen.append(env.get("CLAUDE_CODE_OAUTH_TOKEN"))
+        ok = env.get("CLAUDE_CODE_OAUTH_TOKEN") == "sk-ant-oat01-max"
+        return subprocess.CompletedProcess([], 0 if ok else 1, stdout="" if ok else "no access", stderr="")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    process = default_probe()
+    max_plan = process.bind({"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-max"})
+    pro_plan = process.bind({"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-pro"})
+    assert max_plan("claude-opus-5") is True
+    # Another person's success says nothing about this person's plan.
+    assert pro_plan("claude-opus-5") is False
+    # The same credential is not probed twice for a model it reached.
+    assert process.bind({"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-max"})("claude-opus-5") is True
+    assert seen == ["sk-ant-oat01-max", "sk-ant-oat01-pro"]
+    assert "ANTHROPIC_API_KEY" not in str(seen)

@@ -6,13 +6,14 @@ credential can actually reach wins, each fallback is recorded as a warning,
 a missing role falls back to the documented default, and an exhausted chain
 fails the run with a clear error.
 
-The probe is injectable. The default probe uses langchain-anthropic (a
-one-token ping) when an API key is configured, and falls back to the claude
-CLI for OAuth-token credentials, which the Anthropic SDK cannot use.
+The probe is injectable. The default probe pings each model with the claude
+CLI on the credential of the run it resolves for (the run owner's personal
+subscription token, from Compass); it never holds a credential of its own.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import subprocess
@@ -155,49 +156,74 @@ def no_compass_models(owner: str, repo: str) -> dict[str, Any]:
     return {}
 
 
-def default_probe(cfg: Config) -> Probe:
-    """One-token ping per model, cached for the process lifetime.
+class CliProbe:
+    """One-token ping per model through the Claude CLI, on one run's credential.
 
-    Always uses the Claude CLI — the same binary the role run uses — so
-    factory aliases like ``claude-opus-5`` resolve the way Claude Code
-    does, not through the Anthropic Messages API (different ids).
+    Always uses the Claude CLI, the same binary the role run uses, so factory
+    aliases like ``claude-opus-5`` resolve the way Claude Code does, not
+    through the Anthropic Messages API (different ids).
+
+    The probe has no credential of its own: :meth:`bind` gives it the one
+    Compass returned for the run (credentials.py), and an unbound probe
+    reaches nothing. Successes are remembered per credential (a fingerprint,
+    never the token) and model, since one person's plan may reach a model
+    another's does not.
     """
-    cache: dict[str, bool] = {}
-    reasons: dict[str, str] = {}
 
-    def probe(model: str) -> bool:
-        if model in cache:
-            return cache[model]
-        creds = cfg.agent_credential_env()
-        if not creds:
-            reasons[model] = "no Claude credential is stored for the factory"
+    def __init__(self, env: dict[str, str] | None = None,
+                 ok: set[tuple[str, str]] | None = None):
+        self.env = dict(env or {})
+        self._ok = ok if ok is not None else set()
+        self.reasons: dict[str, str] = {}
+
+    def bind(self, env: dict[str, str]) -> CliProbe:
+        """This probe on `env`: the credential of the run about to start."""
+        return CliProbe(env, self._ok)
+
+    def _fingerprint(self) -> str:
+        raw = "\n".join(f"{k}={v}" for k, v in sorted(self.env.items()))
+        return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+    def __call__(self, model: str) -> bool:
+        if not self.env:
+            self.reasons[model] = "no Claude credential for this run"
             return False
+        key = (self._fingerprint(), model)
+        if key in self._ok:
+            return True
         try:
             r = subprocess.run(
                 ["claude", "-p", "Reply with exactly: OK", "--model", model,
                  "--max-turns", "1"],
-                env={**creds, "PATH": agent_path()},
+                env={**self.env, "PATH": agent_path()},
                 capture_output=True, timeout=120, text=True)
             ok = r.returncode == 0
             if not ok:
                 # The CLI prints an API error on stdout and its own on stderr: the last line of either.
                 err = probe_reason((r.stderr or '') + '\n' + (r.stdout or ''))
-                reasons[model] = f"Claude refused it (exit {r.returncode}): {err}"
+                self.reasons[model] = f"Claude refused it (exit {r.returncode}): {err}"
                 log.warning("probe %s failed code=%s: %s", model, r.returncode, err)
         except subprocess.TimeoutExpired:
-            reasons[model] = "Claude did not answer the check within 120 seconds"
+            self.reasons[model] = "Claude did not answer the check within 120 seconds"
             log.warning("probe %s timed out", model)
             ok = False
         except OSError as e:
-            reasons[model] = f"the Claude CLI could not run: {probe_reason(str(e))}"
+            self.reasons[model] = f"the Claude CLI could not run: {probe_reason(str(e))}"
             log.warning("probe %s could not run: %s", model, e)
             ok = False
-        # Success only: a later /dispatch or Console refresh must be allowed
-        # to retry after a placeholder key failed the first probe.
+        # Success only: a failure is retried on the next run.
         if ok:
-            cache[model] = True
-            reasons.pop(model, None)
+            self._ok.add(key)
+            self.reasons.pop(model, None)
         return ok
 
-    probe.reasons = reasons  # type: ignore[attr-defined]  # read by why_skipped
-    return probe
+
+def default_probe(cfg: Config | None = None) -> CliProbe:
+    """The process's probe. Unbound: each run binds it to its own credential."""
+    return CliProbe()
+
+
+def bind_probe(probe: Probe, env: dict[str, str]) -> Probe:
+    """`probe` on a run's credential, when it is one that takes a credential."""
+    bind = getattr(probe, "bind", None)
+    return bind(env) if callable(bind) else probe

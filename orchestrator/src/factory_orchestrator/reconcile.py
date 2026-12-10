@@ -19,6 +19,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import sim_results
+from .credentials import NEEDS_TOKEN, UNAVAILABLE_MARK
 from .fast_track_merge import FAST_TRACK, merge_fast_track
 from .github_app import RepoPort, parse_json_or_empty
 from .guards import repeating, report_repeat_stop
@@ -73,6 +74,9 @@ RETRY_AFTER = dt.timedelta(minutes=10)
 STALL_AFTER = dt.timedelta(minutes=20)
 #: When a usage limit names no reset time this engine can read.
 LIMIT_WAIT = dt.timedelta(minutes=30)
+#: How often the sweep tries again a run that waits for its owner's subscription
+#: token. Compass starts it as soon as the token is saved; this is the backstop.
+NEEDS_TOKEN_RETRY = dt.timedelta(minutes=30)
 
 INTERRUPTED_MARK = "Interrupted: the orchestrator restarted"
 _LIMIT_RE = re.compile(r"You'?ve hit your (?:[\w-]+ )?limit[^\n]*", re.IGNORECASE)
@@ -108,10 +112,17 @@ def as_utc(v: Any) -> dt.datetime | None:
 
 
 def run_kind(run: dict[str, Any]) -> str:
-    """success | interrupted | limit | failed | other, for one finished run."""
+    """success | waiting | unavailable | interrupted | limit | failed | other, for one
+    finished run. `waiting`: it waits for its owner's subscription token (409 from
+    Compass). `unavailable`: Compass could not be asked whose token to use. Neither
+    ever reached Claude, so neither counts as the role failing."""
     outcome, error = run.get("outcome"), run.get("error") or ""
     if outcome == "success":
         return "success"
+    if outcome == NEEDS_TOKEN:
+        return "waiting"
+    if outcome == "error" and error.startswith(UNAVAILABLE_MARK):
+        return "unavailable"
     if outcome not in ("error", "timeout"):
         return "other"  # no_op: the role chose to change nothing
     if INTERRUPTED_MARK in error:
@@ -138,7 +149,17 @@ def stalled_role(port: RepoPort, issue: dict[str, Any], labels: list[str],
     finished = as_utc(last.get("finished_at")) or now
     kind = run_kind(last)
 
-    if kind in ("interrupted", "limit", "failed") and state in ROLE_STARTS.get(last["role"], ()):
+    if kind == "waiting":
+        # Never started: the issue is where the run found it. Try again now and
+        # then; Compass's own restart when the token is saved is the fast path.
+        starts = ROLE_STARTS.get(last["role"])
+        if starts is not None and state not in starts:
+            return None
+        if now - finished < NEEDS_TOKEN_RETRY:
+            return None
+        return last["role"], state
+
+    if kind in ("interrupted", "limit", "failed", "unavailable") and state in ROLE_STARTS.get(last["role"], ()):
         if kind == "limit" and now < limit_resets_at(last.get("error") or "", finished):
             return None
         # After a restart the event that started the run is replayed first;
@@ -331,7 +352,13 @@ def sweep_repo(port: RepoPort, ledger: Ledger,
 
         stalled = stalled_role(port, issue, labels, runs, epics, port_for, now)
         if stalled:
-            queued += _queue_restart(ledger, port, n, *stalled, run_id=runs[0]["id"])
+            # A waiting run's row is refreshed on each attempt rather than
+            # replaced, so its key names the attempt as well as the row.
+            key = runs[0]["id"]
+            if runs[0].get("outcome") == NEEDS_TOKEN:
+                finished = as_utc(runs[0].get("finished_at"))
+                key = f"{key}-{int(finished.timestamp()) if finished else 0}"
+            queued += _queue_restart(ledger, port, n, *stalled, run_id=key)
         elif (given_up := gave_up_on(labels, runs)):
             report_gave_up(port, n, given_up, runs)
         elif not runs:

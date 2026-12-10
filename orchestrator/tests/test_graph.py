@@ -6,6 +6,7 @@ import sqlite3
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from factory_orchestrator.config import load_config
+from factory_orchestrator.credentials import Credential
 from factory_orchestrator.graph import Engine, Processor, build_graph
 from factory_orchestrator.ledger import Ledger
 from factory_orchestrator.role_runner import RoleOutcome
@@ -52,6 +53,29 @@ class FakeApp:
         return self.world
 
 
+class FakeCredentials:
+    """Compass's credential endpoint: the owner's own token for every run, unless
+    a test sets `wait` (a 409's NeedsToken) or `down` (Compass unreachable)."""
+
+    def __init__(self, token="sk-ant-oat01-owner-token"):
+        self.token = token
+        self.wait = None
+        self.down = None
+        self.asked = []
+
+    def for_issue(self, owner, repo, issue):
+        self.asked.append(f"{owner}/{repo}#{issue}")
+        if self.wait is not None:
+            raise self.wait
+        if self.down is not None:
+            raise self.down
+        return Credential(env={"CLAUDE_CODE_OAUTH_TOKEN": self.token},
+                          user={"login": "owner", "name": "Owner"})
+
+    def for_ask(self, ask_id, **_):
+        return Credential(env={"CLAUDE_CODE_OAUTH_TOKEN": self.token})
+
+
 class ScriptedRunner:
     """Stands in for headless Claude Code: role behaviours as functions."""
 
@@ -62,7 +86,8 @@ class ScriptedRunner:
 
     def run(self, *, owner, repo, role, issue, model, github_token, **_):
         self.calls.append({"role": role, "issue": issue, "model": model,
-                           "attachments": _.get("attachment_issues")})
+                           "attachments": _.get("attachment_issues"),
+                           "agent_env": _.get("agent_env")})
         behave = self.behaviours.get(role)
         if behave:
             behave(self.world, issue)
@@ -75,7 +100,7 @@ def make_engine(tmp_path, world, behaviours):
     runner = ScriptedRunner(world, behaviours)
     engine = Engine(cfg, ledger, FakeApp(world), runner, probe=lambda m: True,
                     transcript_dir=str(tmp_path / "tr"),
-                    port_factory=lambda o, r: world)
+                    port_factory=lambda o, r: world, credentials=FakeCredentials())
     (tmp_path / "tr").mkdir(exist_ok=True)
     return engine, ledger, runner
 
@@ -232,22 +257,23 @@ def test_model_exhaustion_fails_run(tmp_path):
     assert "factory:in-progress" not in world.labels_of(5)
 
 
-def test_role_fails_without_anthropic_credential(tmp_path):
+def test_role_does_not_start_without_a_compass_to_name_its_credential(tmp_path):
+    """No Compass, no credential: the org token in the env is never a fallback."""
     world = ConfiguredRepo({5: issue(5, "Add renewals", [])})
-    cfg = load_config({**BASE, "ANTHROPIC_API_KEY": "",
+    cfg = load_config({**BASE, "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-org",
                        "DATABASE_URL": f"sqlite:///{tmp_path}/l.db"})
     ledger = Ledger(cfg.database_url)
     runner = ScriptedRunner(world, {})
     engine = Engine(cfg, ledger, FakeApp(world), runner, probe=lambda m: True,
                     transcript_dir=str(tmp_path / "tr"),
-                    port_factory=lambda o, r: world)
+                    port_factory=lambda o, r: world)  # no credentials source
     (tmp_path / "tr").mkdir(exist_ok=True)
     Processor(engine, build_graph(engine))(
         "issues", {"action": "opened", "issue": world.issues[5],
                    "repository": {"full_name": "o/r"}})
     runs = ledger.list_runs(repo="o/r", issue=5)
     assert runs and runs[0]["outcome"] == "error"
-    assert "No Anthropic credential" in (runs[0]["error"] or "")
+    assert (runs[0]["error"] or "").startswith("Could not get a Claude credential from Compass")
     assert runner.calls == []
     assert "factory:in-progress" not in world.labels_of(5)
 
@@ -344,7 +370,8 @@ def test_expediting_a_cross_repo_epic_starts_every_repos_parked_tasks(tmp_path):
     runner = MultiRepoRunner(backend, {})
     engine = Engine(cfg, ledger, FakeApp(backend), runner, probe=lambda m: True,
                     transcript_dir=str(tmp_path / "tr"),
-                    port_factory=lambda o, r: ports[f"{o}/{r}"])
+                    port_factory=lambda o, r: ports[f"{o}/{r}"],
+                    credentials=FakeCredentials())
     (tmp_path / "tr").mkdir(exist_ok=True)
     saver = SqliteSaver(sqlite3.connect(":memory:", check_same_thread=False))
     graph = build_graph(engine, checkpointer=saver)
@@ -504,7 +531,8 @@ def test_a_cross_repo_tasks_release_re_dispatches_its_epic(tmp_path):
     runner = Runner(api, {})
     engine = Engine(cfg, Ledger(cfg.database_url), FakeApp(api), runner,
                     probe=lambda m: True, transcript_dir=str(tmp_path / "tr"),
-                    port_factory=lambda o, r: ports[f"{o}/{r}"])
+                    port_factory=lambda o, r: ports[f"{o}/{r}"],
+                    credentials=FakeCredentials())
     (tmp_path / "tr").mkdir(exist_ok=True)
     graph = build_graph(engine, checkpointer=SqliteSaver(
         sqlite3.connect(":memory:", check_same_thread=False)))

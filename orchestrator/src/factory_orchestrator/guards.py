@@ -14,6 +14,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from .credentials import NEEDS_TOKEN, UNAVAILABLE_MARK, NeedsToken
 from .github_app import RepoPort, parse_json_or_empty
 from .next_step import (
     GATE_OF_STATE,
@@ -100,7 +101,8 @@ def repeating(runs: list[dict], role: str) -> bool:
     issue's state as they found it. `runs` is the issue's ledger rows, newest first."""
     if role in REPEAT_EXEMPT:
         return False
-    mine = [r for r in runs if r.get("role") == role and r.get("finished_at") is not None][:REPEAT_LIMIT]
+    mine = [r for r in runs if r.get("role") == role and r.get("finished_at") is not None
+            and not never_started(r)][:REPEAT_LIMIT]
     if len(mine) < REPEAT_LIMIT:
         return False
     for r in mine:
@@ -110,6 +112,44 @@ def repeating(runs: list[dict], role: str) -> bool:
         if r.get("outcome") != "success" or before is None or after is None or before != after:
             return False
     return True
+
+
+def never_started(run: dict) -> bool:
+    """A ledger row for a run that never reached Claude: it waited for its owner's
+    token, or its credential could not be fetched. It says nothing about the role."""
+    return (run.get("outcome") == NEEDS_TOKEN
+            or (run.get("error") or "").startswith(UNAVAILABLE_MARK))
+
+
+NEEDS_TOKEN_MARK = "<!-- factory-needs-token -->"
+
+
+def report_waiting_for_token(port: RepoPort, issue: int, role_name: str, wait: NeedsToken) -> bool:
+    """Say once per wait, on the issue, that the work waits for a subscription token.
+
+    Names, never numbers. Labels are left alone: the work has not started, and
+    the token's owner is told in Compass too. Skipped when the factory's last
+    word on the issue already says so. True if posted.
+    """
+    try:
+        ours = [c for c in port.list_comments(issue)[-20:] if AGENT_MARK in (c.get("body") or "")]
+        if ours and NEEDS_TOKEN_MARK in (ours[-1].get("body") or ""):
+            return False
+        if wait.missing == "owner":
+            body = ("⏸ **This work has no owner in Compass**, so there is no Claude "
+                    f"subscription to run the {role_name} with. The factory runs work only on "
+                    "the subscription of the person who started it. Once someone in Compass "
+                    "owns it and has added their Claude subscription token, it starts by itself.")
+        else:
+            who = wait.who or "the person who started this work"
+            body = (f"⏸ **Waiting for {who} to add their Claude subscription token in Compass.** "
+                    f"The factory runs this work only on their subscription, so the {role_name} "
+                    "has not started. It starts by itself once they save it.")
+        port.create_comment(issue, f"{body}\n\n{NEEDS_TOKEN_MARK}\n{AGENT_MARK}")
+        return True
+    except Exception:  # noqa: BLE001 - a missing notice must not fail anything
+        log.warning("could not say on #%s that it waits for a token", issue, exc_info=True)
+        return False
 
 
 def report_repeat_stop(port: RepoPort, issue: int, role: str) -> bool:
