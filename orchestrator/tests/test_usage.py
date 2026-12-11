@@ -70,3 +70,39 @@ def test_summary_totals_the_window_and_names_a_limit_in_force(tmp_path):
         (now + dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"))
     later = summarize(ledger, now + dt.timedelta(hours=3))
     assert later["limit"]["reached"] is False
+
+
+def test_the_headless_rate_limit_event_reads_as_a_five_hour_window():
+    from factory_orchestrator.usage import five_hour_window
+    reset = 1796971800
+    info = {"status": "allowed", "resetsAt": reset, "rateLimitType": "five_hour",
+            "unifiedWindows": {"five_hour": {"utilization": 0.42, "resetsAt": reset, "status": "allowed"},
+                               "seven_day": {"utilization": 0.55, "resetsAt": reset + 9, "status": "allowed"}}}
+    w = five_hour_window(info)
+    assert w == {"used_percent": 42.0, "limited": False,
+                 "resets_at": dt.datetime.fromtimestamp(reset, dt.UTC).isoformat()}
+    assert five_hour_window({"five_hour": {"used_percentage": 62, "resets_at": reset}})["used_percent"] == 62
+    hit = five_hour_window({"rateLimitType": "five_hour", "resetsAt": reset, "status": "rejected"})
+    assert hit["used_percent"] is None and hit["limited"] is True
+    assert five_hour_window({"seven_day": {}}) is None and five_hour_window(None) is None
+
+
+def test_session_is_the_asking_persons_own_window(tmp_path):
+    ledger = Ledger(f"sqlite:///{tmp_path}/s.db")
+    now = dt.datetime.now(dt.UTC)
+    soon = int((now + dt.timedelta(hours=2)).timestamp())
+
+    def run(login, used, resets):
+        rid = ledger.start_run(repo="o/a", issue=1, role="qa", trigger="t")
+        ledger.finish_run(rid, outcome="success", guards={"usage": {
+            "input_tokens": 1, "login": login, "rate_limit": {"unifiedWindows": {
+                "five_hour": {"utilization": used, "resetsAt": resets, "status": "allowed"}}}}})
+
+    run("jerry", 0.30, soon)
+    run("ana", 0.90, soon)
+    s = summarize(ledger, now + dt.timedelta(seconds=1), login="Jerry")
+    assert s["session"]["used_percent"] == 30.0 and s["session"]["reported_at"]
+    assert summarize(ledger, now + dt.timedelta(seconds=1), login="bo")["session"] is None
+    assert summarize(ledger, now + dt.timedelta(seconds=1))["session"] is None
+    # Once the window has reset, an old reading says nothing about now.
+    assert summarize(ledger, now + dt.timedelta(hours=3), login="jerry")["session"] is None
