@@ -487,9 +487,11 @@ def create_app(cfg: Config, ledger: Ledger, processor: Processor,
         return await asyncio.to_thread(source)
 
     @app.get("/usage")
-    async def usage() -> dict[str, Any]:
-        """The last five hours of Claude use and any limit in force (usage.py)."""
-        return summarize(ledger)
+    async def usage(login: str | None = None) -> dict[str, Any]:
+        """The last five hours of Claude use and any limit in force (usage.py).
+
+        With `login`, `session` is that person's own subscription window."""
+        return summarize(ledger, login=login)
 
     @app.get("/runs/{run_id}")
     async def get_run(request: Request, run_id: str) -> Response:

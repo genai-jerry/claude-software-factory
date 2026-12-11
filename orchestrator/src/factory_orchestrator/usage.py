@@ -10,7 +10,12 @@ allowance has no documented headless source, so the badge shows:
   session window is five hours);
 - whether a limit is in force now, when it resets, and how many issues are
   waiting for that reset;
-- a percentage only if a run ever reported one (`rate_limit` in its usage).
+- a percentage only if a run ever reported one (`rate_limit` in its usage);
+- `session`: one person's five-hour window (share used, when it resets), from
+  the newest run on their token whose stream carried a `rate_limit_event`.
+  Headless Claude Code sends one per session: `rate_limit_info.unifiedWindows
+  .five_hour.{utilization (0-1), resetsAt (epoch seconds)}`. It is a reading
+  taken when that run talked to Claude, so it carries `reported_at`.
 """
 
 from __future__ import annotations
@@ -35,8 +40,47 @@ def _usage_of(run: dict[str, Any]) -> dict[str, Any]:
     return u if isinstance(u, dict) else {}
 
 
-def summarize(ledger: Ledger, now: dt.datetime | None = None) -> dict[str, Any]:
+def _epoch(v: Any) -> dt.datetime | None:
+    if isinstance(v, bool) or not isinstance(v, int | float) or v <= 0:
+        return None
+    return dt.datetime.fromtimestamp(v, dt.UTC)
+
+
+def five_hour_window(rate_limit: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The five-hour window in a reported rate limit, as {used_percent, resets_at, limited}.
+
+    Reads the headless `rate_limit_info` shape and the status line's
+    `five_hour.used_percentage` shape. None when neither names the window.
+    """
+    if not isinstance(rate_limit, dict):
+        return None
+    windows = rate_limit.get("unifiedWindows")
+    five = windows.get("five_hour") if isinstance(windows, dict) else None
+    if isinstance(five, dict):
+        used = five.get("utilization")
+        pct = used * 100 if isinstance(used, int | float) and not isinstance(used, bool) else None
+        at, status = _epoch(five.get("resetsAt")), five.get("status")
+    elif isinstance(rate_limit.get("five_hour"), dict):
+        five = rate_limit["five_hour"]
+        used = five.get("used_percentage")
+        pct = used if isinstance(used, int | float) and not isinstance(used, bool) else None
+        at, status = _epoch(five.get("resets_at")), None
+    elif rate_limit.get("rateLimitType") == "five_hour":
+        pct, at, status = None, _epoch(rate_limit.get("resetsAt")), rate_limit.get("status")
+    else:
+        return None
+    if pct is None and at is None:
+        return None
+    return {"used_percent": round(min(max(pct, 0), 100), 1) if pct is not None else None,
+            "resets_at": at.isoformat() if at else None,
+            "limited": status == "rejected"}
+
+
+def summarize(ledger: Ledger, now: dt.datetime | None = None, *,
+              login: str | None = None) -> dict[str, Any]:
     now = now or dt.datetime.now(dt.UTC)
+    who = (login or "").lower()
+    session: dict[str, Any] | None = None
     recent = ledger.list_runs(since=now - WINDOW, limit=2000)
     tokens = dict.fromkeys(TOKEN_KEYS, 0)
     cost = 0.0
@@ -52,6 +96,12 @@ def summarize(ledger: Ledger, now: dt.datetime | None = None) -> dict[str, Any]:
         cost += float(u.get("cost_usd") or 0)
         if rate_limit is None and isinstance(u.get("rate_limit"), dict):
             rate_limit = u["rate_limit"]
+        if session is None and who and str(u.get("login") or "").lower() == who:
+            window = five_hour_window(u.get("rate_limit"))
+            at = dt.datetime.fromisoformat(window["resets_at"]) if window and window["resets_at"] else None
+            if window and (at is None or at > now):  # a reset window says nothing now
+                session = {**window, "reported_at": (as_utc(run.get("finished_at"))
+                                                     or as_utc(run.get("started_at")) or now).isoformat()}
 
     # A limit is in force while the newest limit failure has not reset yet.
     # Issues waiting on it: those whose latest run is that kind of failure.
@@ -88,4 +138,5 @@ def summarize(ledger: Ledger, now: dt.datetime | None = None) -> dict[str, Any]:
             "message": message,
         },
         "rate_limit": rate_limit,
+        "session": session,
     }

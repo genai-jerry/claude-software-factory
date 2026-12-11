@@ -770,7 +770,10 @@ def execute_role(engine: Engine, item: RunItem) -> dict[str, Any]:
             report_staging_moved(port, issue, role, staging, run_url)
         usage = getattr(outcome, "usage", None)
         if usage:
-            guards["usage"] = usage  # read back by GET /usage
+            # Whose subscription it was, so GET /usage can show each person
+            # their own session window.
+            login = credential.user.get("login")
+            guards["usage"] = {**usage, "login": login} if login else usage
         conversation = getattr(outcome, "conversation", None)
         if isinstance(conversation, dict):
             guards["conversation"] = conversation  # did this run continue the last one?
