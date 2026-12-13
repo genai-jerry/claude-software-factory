@@ -105,7 +105,10 @@ Implement exactly one task, exactly as designed.
    from it.
    Run every non-null command in `commands` — `test` and `build` must pass;
    judge `lint` per the profile's gotchas (some repos carry pre-existing
-   errors: your delta must be clean even when the base is not).
+   errors: your delta must be clean even when the base is not). If you file
+   an issue for a problem outside this one, its body ends with `Filed from
+   <owner>/<repo>#<this issue>` (FACTORY.md "Events the factory itself
+   raises").
 5. Push and open a **draft PR based on your base branch** from step 0a — the
    epic branch (where the epic is assembled and proved on its own, §6b) or
    the integration branch (the release train; merging deploys the staging

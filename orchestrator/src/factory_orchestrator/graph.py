@@ -46,6 +46,7 @@ from .credentials import (
 )
 from .factory_ci import post_qa_status
 from .fast_track_merge import merge_fast_track
+from .filed_from import link_filed_issues
 from .github_app import GitHubApp, RepoPort, parse_json_or_empty
 from .guards import (
     block_on_questions,
@@ -658,6 +659,7 @@ def execute_role(engine: Engine, item: RunItem) -> dict[str, Any]:
         return credential_unavailable(engine, item, e)
     run_id = engine.ledger.start_run(repo=f"{owner}/{repo}", issue=issue, role=role,
                                      trigger=item.get("trigger", ""))
+    run_started = dt.datetime.now(dt.UTC)
     run_url = f"{run_link_base(engine, owner, repo)}/runs/{run_id}"
     summary: dict[str, Any] = {"role": role, "issue": issue, "run_id": run_id,
                                "repo": f"{owner}/{repo}",
@@ -785,6 +787,12 @@ def execute_role(engine: Engine, item: RunItem) -> dict[str, Any]:
             log.info("writing role=%s repo=%s/%s#%s ok=%s/%s words_max=%s",
                      role, owner, repo, issue, ws.get("ok"), ws.get("comments"),
                      ws.get("words_max"))
+        # An issue the run filed must lead back to whoever started this work,
+        # or it waits for an owner forever (filed_from.py).
+        filed = link_filed_issues(port, repo_full=f"{owner}/{repo}", issue=issue,
+                                  since=run_started)
+        if filed:
+            guards["filed"] = filed
         # FACTORY.md §6c: where the repo's CI is the factory, QA's verdict is
         # the check, posted on the PR's head commit as `factory/tests`.
         if role == "qa" and status == "success":
