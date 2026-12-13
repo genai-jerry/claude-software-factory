@@ -297,6 +297,18 @@ pipeline. Those are human-initiated requests — a person asked for them, an
 agent typed them — so the triggering actor is the factory's GitHub App rather
 than a person.
 
+**An issue a role files names the issue it came from.** Its body carries a
+line `Filed from <owner>/<repo>#<n>`, where `<n>` is the issue the role was
+running on. Every run uses the Claude subscription of the person who started
+the work (§2e). An issue the App opens has no person behind it, so without
+that line it waits for an owner and never runs. Compass follows `Filed from`
+to the issue it names, and on to that issue's owner. Use `Filed from`, not
+`Part of`: `Part of` makes the issue a sub-issue of an epic, which the router
+acts on (a bug holds the staging gate), and a fast-track found on a task is
+not part of that epic. The orchestrator adds the line after the run when the
+role forgot, but only to an issue in the run's own repo whose body mentions
+the run's issue (orchestrator `filed_from.py`).
+
 `claude-code-action` refuses to run for a non-human actor unless that bot is
 listed in its `allowed_bots` input, so the reusable workflow passes one:
 **`allowed_bots`, defaulting to `claude`** — the factory's own App and nothing

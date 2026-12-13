@@ -75,7 +75,10 @@ Every other role reads it from a change folder, which does not exist here.
    in the PR body rather than inventing a test for it. Run every non-null
    command in `commands` — `test` and `build` must pass; judge `lint` per the
    profile's gotchas (some repos carry pre-existing errors: your delta must be
-   clean even when the base is not). Wait in the foreground for every
+   clean even when the base is not). If you file
+   an issue for a problem outside this one, its body ends with `Filed from
+   <owner>/<repo>#<this issue>` (FACTORY.md "Events the factory itself
+   raises"). Wait in the foreground for every
    command. Never background a test, build, or lint, and never end the turn
    promising to check back — this session dies when you stop, and the
    workspace (including those shells) is deleted.

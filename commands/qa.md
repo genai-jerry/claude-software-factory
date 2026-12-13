@@ -29,7 +29,11 @@ Prove the spec's scenarios are actually covered — by tests, not by reading cod
    branch.
 4. Run the profile's `commands.test` (and `commands.build` when non-null) —
    the delta must be green; the profile's `gotchas` name any pre-existing
-   failures that don't count against the PR. Verify CI checks on the PR are
+   failures that don't count against the PR. A failure that isn't this
+   PR's and isn't in `gotchas`: file it as a `factory:fast-track` issue
+   whose body ends with `Filed from <owner>/<repo>#<this issue>`
+   (FACTORY.md "Events the factory itself raises"), and name it in your
+   comment. Verify CI checks on the PR are
    green — unless `.github/factory-orchestrator.json` sets `"ci": "factory"`
    (FACTORY.md §6c): then your own run in this step is the CI, the
    orchestrator publishes your verdict as the `factory/tests` status, and you
