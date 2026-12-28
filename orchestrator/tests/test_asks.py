@@ -174,3 +174,35 @@ async def test_long_asks_do_not_take_the_threads_quick_reads_need(tmp_path):
     finally:
         release.set()
         small.shutdown(wait=False)
+
+
+async def test_a_running_ask_says_whether_it_is_still_queued(tmp_path):
+    app, _ = _app(tmp_path)
+    turn, finish = threading.Event(), threading.Event()
+
+    def asker(on_queued, **kw):
+        on_queued(True)
+        turn.wait(5)
+        on_queued(False)
+        finish.wait(5)
+        return {"answer": "ok", "model": "m", "usage": {}}
+    app.state.asker = asker
+
+    async def until_queued(c, want):
+        for _ in range(200):
+            got = (await c.get("/asks/q1", headers=H)).json()
+            if got.get("queued") is want:
+                return got
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"queued never became {want}")
+    try:
+        async with _client(app) as c:
+            await c.post("/asks", json={**BODY, "id": "q1"}, headers=H)
+            assert (await until_queued(c, True))["status"] == "running"
+            turn.set()
+            assert (await until_queued(c, False))["status"] == "running"
+            finish.set()
+            assert "queued" not in await _until_finished(c, "q1")
+    finally:
+        turn.set()
+        finish.set()

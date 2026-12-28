@@ -377,14 +377,27 @@ def create_app(cfg: Config, ledger: Ledger, processor: Processor,
             raise HTTPException(status_code=status, detail=detail) from e
 
     ask_jobs: set[asyncio.Task] = set()  # held so a running ask is not collected
+    # Running asks still waiting for their turn. Memory is enough: an ask does
+    # not outlive the process (interrupt_asks).
+    queued_asks: set[str] = set()
 
     async def _answer_in_background(ask_id: str, kwargs: dict[str, Any]) -> None:
+        def on_queued(waiting: bool) -> None:
+            (queued_asks.add if waiting else queued_asks.discard)(ask_id)
+
+        def answer() -> dict[str, Any]:
+            on_queued(False)  # a thread is free; answer_question says if a session is not
+            return app.state.asker(**kwargs, on_queued=on_queued)
+
+        on_queued(True)
         try:
-            result = await in_pool(ask_pool, app.state.asker, **kwargs)
+            result = await in_pool(ask_pool, answer)
         except Exception as e:  # noqa: BLE001 - stamped on the ask, for its caller
             detail, status = _ask_failure(e, kwargs)
             ledger.finish_ask(ask_id, error=detail, error_status=status)
             return
+        finally:
+            on_queued(False)
         ledger.finish_ask(ask_id, result=result)
 
     @app.post("/asks", status_code=202)
@@ -414,12 +427,17 @@ def create_app(cfg: Config, ledger: Ledger, processor: Processor,
 
     @app.get("/asks/{ask_id}")
     async def get_ask(ask_id: str, request: Request) -> dict[str, Any]:
-        """An ask's status, and its answer or the reason it failed once finished."""
+        """An ask's status, and its answer or the reason it failed once finished.
+
+        `queued` on a running ask: it waits for its turn, Claude has not started."""
         _require_dispatch_token(request)
         row = ledger.get_ask(ask_id)
         if not row:
             raise HTTPException(status_code=404, detail="no such ask")
-        return _public_ask(row)
+        out = _public_ask(row)
+        if out["status"] == "running":
+            out["queued"] = ask_id in queued_asks
+        return out
 
     @app.post("/dispatch")
     async def dispatch(request: Request) -> dict[str, Any]:

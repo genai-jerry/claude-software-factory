@@ -277,7 +277,8 @@ GitHub carries all of it.
   about a thread with the Claude CLI, using the stored agent credential. The
   session is read-only: it reads a throwaway checkout and runs `git log`,
   `show`, `diff` and `blame`, with no GitHub token, no writes and no network
-  tools. It shares the `MAX_PARALLEL` slots with role runs, and is entered in
+  tools. It shares the `MAX_PARALLEL` slots with role runs, which leave the
+  last one free for questions (when there is more than one), and is entered in
   the run ledger as a finished `ask` run so `GET /usage` counts it. The
   Console's thread view calls it. The body takes `owner`, `repo`, `question`,
   `context`, and optionally `branch`, `instructions`, `mode` (`ask`, the
@@ -311,7 +312,8 @@ GitHub carries all of it.
   `[A-Za-z0-9_-]{1,64}`), runs the checks `/ask` runs, and returns `202
   {"id", "status": "running"}` at once; the answer is written in the
   background. `GET /asks/<id>` returns the status (`running`, `done` or
-  `failed`) and, once finished, the fields `/ask` would have returned, or
+  `failed`), `queued` while running (true until its session starts), and,
+  once finished, the fields `/ask` would have returned, or
   `error` with the `error_status` `/ask` would have sent. Sending an id
   again starts nothing and returns that ask as it stands (200), so a
   repeated submit never runs Claude twice. The request is not stored (it
@@ -327,7 +329,8 @@ GitHub carries all of it.
   only; nothing is blocked.
 - **Event worker**: deliveries for different issues are processed side by
   side (`WORKER_CONCURRENCY`, default 8); one issue's deliveries run in the
-  order they arrived. Role runs are capped separately by `MAX_PARALLEL`.
+  order they arrived. Role runs are capped separately by `MAX_PARALLEL`, less
+  the one session kept for people's questions.
 - **Missed events**: the reconciliation sweep (startup + every 15 min)
   re-queues approved gates whose follow-up role never ran and approved
   releases never fanned out. It also restarts idle issues (FACTORY.md §4a):

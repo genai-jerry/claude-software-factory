@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -667,3 +669,55 @@ def test_investigate_stays_off_the_web(tmp_path):
                     question="Errors since https://status.example.com/x went red?", context="")
     allowed = _allowed(out)
     assert not any(a.startswith(("WebFetch", "WebSearch")) for a in allowed)
+
+
+def test_a_question_runs_while_builds_hold_every_session_they_may(tmp_path):
+    """Role runs filled every slot and a person's question waited behind them."""
+    engine, _ = engine_for(tmp_path, env={"MAX_PARALLEL": "2"})
+    runner = engine.runner
+    seen = []
+    with runner._session_slot("o", "r", None, {"run_id": "a", "role": "implementer", "repo": "o/r"}, None):
+        # A second build waits although a session is free: it is kept for questions.
+        phases, done = [], threading.Event()
+
+        def build():
+            with runner._session_slot("o", "r", None, {"run_id": "b", "role": "implementer", "repo": "o/r"}, phases.append):
+                done.set()
+        t = threading.Thread(target=build)
+        t.start()
+        for _ in range(200):
+            if phases:
+                break
+            time.sleep(0.01)
+        assert phases == ["waiting for a free session"] and not done.is_set()
+        sessions = runner.environments()["sessions"]
+        assert sessions["total"] == 2 and sessions["reserved_for_questions"] == 1
+        assert [e["run_id"] for e in sessions["in_use"]] == ["a"]
+        assert [e["run_id"] for e in sessions["waiting"]] == ["b"]
+
+        got = answer_question(engine, owner="o", repo="r", question="Why?", context="", on_queued=seen.append)
+        assert got["answer"] and seen == [True, False] and not done.is_set()
+    t.join(5)
+    assert done.is_set()
+    after = runner.environments()["sessions"]
+    assert after["in_use"] == [] and after["waiting"] == []
+
+
+def test_questions_may_use_every_session_and_the_next_one_says_it_waits(tmp_path):
+    engine, _ = engine_for(tmp_path, env={"MAX_PARALLEL": "2"})
+    runner = engine.runner
+    seen, answers = [], []
+    with runner.question_slot("o", "r"), runner.question_slot("o", "r"):
+        t = threading.Thread(target=lambda: answers.append(
+            answer_question(engine, owner="o", repo="r", question="Why?", context="", on_queued=seen.append)))
+        t.start()
+        for _ in range(500):
+            if runner.environments()["sessions"]["waiting"]:
+                break
+            time.sleep(0.01)
+        view = runner.environments()["sessions"]
+        assert [e["role"] for e in view["in_use"]] == ["question", "question"]
+        assert [e["role"] for e in view["waiting"]] == ["question"]
+        assert seen == [True] and not answers
+    t.join(30)
+    assert seen == [True, False] and answers
