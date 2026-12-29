@@ -12,7 +12,7 @@ The session is read-only: it can read files and run `git log/show/diff/blame`
 in a throwaway checkout, and nothing else. No `gh`, no writes, no GitHub
 token in its environment. The only reach beyond the checkout is the MCP tools
 the org allowed for Shape or Ask in Compass → Tools (`mcp_tools`). It counts against `MAX_PARALLEL`
-like any role run, and is recorded in the run ledger as a finished `ask` run
+like any role run, but may use the one session role runs leave free, and is recorded in the run ledger as a finished `ask` run
 so `/usage` counts what it spent.
 
 Two modes. `ask` answers a question about a thread. `shape` is the Compass's
@@ -42,6 +42,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -526,13 +527,16 @@ def answer_question(engine, *, owner: str, repo: str, question: str, context: st
                     mcp_servers: list[dict[str, Any]] | None = None,
                     models: list[str] | None = None,
                     ask_id: str | None = None,
-                    console_url: str | None = None) -> dict[str, Any]:
+                    console_url: str | None = None,
+                    on_queued: Callable[[bool], None] | None = None) -> dict[str, Any]:
     """Run one read-only Claude session; the answer, model, usage and session.
 
     With `conversation` the workspace is kept between calls and brought level
     with GitHub each time; with `session` too, the earlier Claude session is
     resumed and only the new question is sent. A resume that fails falls back
-    to a fresh prompt with whatever `context` the caller sent.
+    to a fresh prompt with whatever `context` the caller sent. `on_queued` is
+    told True while the question waits (for a free session, or for an earlier
+    message of its conversation) and False once its turn comes.
     """
     if mode not in MODES:
         raise AskError(f"Unknown mode {mode!r}; use one of {', '.join(MODES)}.", 400)
@@ -589,7 +593,11 @@ def answer_question(engine, *, owner: str, repo: str, question: str, context: st
         (root / "ask").mkdir(parents=True, exist_ok=True)
     conv_lock = _conv_lock(conversation) if persistent else nullcontext()
     resumed = False
-    with conv_lock, runner._slots:  # noqa: SLF001 - an ask is a run: it shares the slots
+    if on_queued:
+        on_queued(True)
+    with conv_lock, runner.question_slot(owner, repo):
+        if on_queued:
+            on_queued(False)
         if persistent:
             home = root / "ask" / conversation
             existed = home.is_dir()

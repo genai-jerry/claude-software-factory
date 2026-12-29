@@ -439,6 +439,12 @@ class RoleRunner:
         self.claude_bin = claude_bin
         self._slot_total = max_parallel or cfg.max_parallel_default
         self._slots = threading.Semaphore(self._slot_total)
+        # Role runs hold a slot for up to an hour each, and a person's question
+        # waited behind them all. The last slot is kept for questions: a role
+        # run takes one of these first, so runs never fill every session. With
+        # a single slot there is nothing to keep back.
+        self._slot_reserved = 1 if self._slot_total > 1 else 0
+        self._run_slots = threading.Semaphore(self._slot_total - self._slot_reserved)
         # Who is in a session and who waits for one, for GET /environments.
         self._slot_guard = threading.Lock()
         self._in_session: list[dict] = []
@@ -571,31 +577,62 @@ class RoleRunner:
     @contextmanager
     def _session_slot(self, owner: str, repo: str, key: IssueKey | None, who: dict,
                       on_phase: Callable[[str], None] | None) -> Iterator[None]:
-        """One of the `max_parallel` Claude sessions, taken after the turn."""
+        """One of the Claude sessions role runs may use, taken after the turn."""
         entry = {**who, "environment": (IssueWorkspaces.env_id(owner, repo, key)
                                         if key is not None else None),
                  "since": time.time()}
-        if not self._slots.acquire(blocking=False):
-            with self._slot_guard:
-                self._slot_queue.append(entry)
+
+        def waiting() -> None:
             if key is not None:
                 self.issue_workspaces.mark(owner, repo, key, "waiting for a session")
             if on_phase:
                 on_phase("waiting for a free session")
-            self._slots.acquire()
+        with self._hold_slots([self._run_slots, self._slots], entry, waiting):
+            if key is not None:
+                self.issue_workspaces.mark(owner, repo, key, "running")
+            yield
+
+    @contextmanager
+    def question_slot(self, owner: str, repo: str) -> Iterator[None]:
+        """A Claude session for a person's question (ask.py): any free one,
+        the one role runs leave alone included."""
+        entry = {"role": "question", "repo": f"{owner}/{repo}" if repo else None,
+                 "since": time.time()}
+        with self._hold_slots([self._slots], entry):
+            yield
+
+    @contextmanager
+    def _hold_slots(self, gates: list[threading.Semaphore], entry: dict,
+                    on_wait: Callable[[], None] | None = None) -> Iterator[None]:
+        """Pass every gate in order, listed as waiting until through and as in
+        session after. All callers take `_slots` last, so none can deadlock."""
+        held: list[threading.Semaphore] = []
+        listed = False
+        try:
+            for gate in gates:
+                if not gate.acquire(blocking=False):
+                    if not listed:
+                        listed = True
+                        with self._slot_guard:
+                            self._slot_queue.append(entry)
+                        if on_wait:
+                            on_wait()
+                    gate.acquire()
+                held.append(gate)
+            running = {**entry, "since": time.time()}
             with self._slot_guard:
                 self._slot_queue = [e for e in self._slot_queue if e is not entry]
-        entry = {**entry, "since": time.time()}
-        with self._slot_guard:
-            self._in_session.append(entry)
-        if key is not None:
-            self.issue_workspaces.mark(owner, repo, key, "running")
-        try:
-            yield
+                self._in_session.append(running)
+            try:
+                yield
+            finally:
+                with self._slot_guard:
+                    self._in_session = [e for e in self._in_session if e is not running]
         finally:
             with self._slot_guard:
-                self._in_session = [e for e in self._in_session if e is not entry]
-            self._slots.release()
+                self._slot_queue = [e for e in self._slot_queue if e is not entry]
+            for gate in reversed(held):
+                gate.release()
 
     def environments(self) -> dict:
         """GET /environments: the sessions in use and every build environment."""
@@ -606,7 +643,8 @@ class RoleRunner:
         with self._slot_guard:
             in_use = [public(e) for e in self._in_session]
             waiting = [public(e) for e in self._slot_queue]
-        return {"sessions": {"total": self._slot_total, "in_use": in_use, "waiting": waiting},
+        return {"sessions": {"total": self._slot_total, "reserved_for_questions": self._slot_reserved,
+                             "in_use": in_use, "waiting": waiting},
                 "environments": self.issue_workspaces.environments()}
 
     def _fetch_attachments(self, owner: str, repo: str, targets: list[tuple[str, int]],
