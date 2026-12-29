@@ -354,7 +354,12 @@ staging). If it is neither, you are in phase 1 — go back.
     its task issues move from `factory:in-staging` to `factory:deployed`: the
     orchestrator does that itself on the merged `pull_request` event and posts
     the hand-off, so do it by hand only under the Actions engine, or when you
-    find a promoted epic still at `factory:in-staging`. Where the profile has a `test_data` block and you
+    find a promoted epic still at `factory:in-staging`. A repo with
+    `production_status` in `.github/factory-branches.json` reports its
+    production deploy: its epic stays at `factory:in-staging` until that
+    commit status is green, and the orchestrator moves it then. Never move
+    such an epic by hand: a merge is not a deploy, and one that failed or was
+    cancelled has to be run again. Where the profile has a `test_data` block and you
     loaded this epic's sets on staging, run `test_data.unload` there now,
     with the same data directory, so sets do not pile up from one epic to
     the next; report the output, and a failure as something to run by hand.

@@ -21,7 +21,7 @@ from .console_secrets import (
 )
 from .credentials import CompassCredentials
 from .github_app import GitHubApp
-from .graph import Engine, Processor, build_graph, make_checkpointer, run_link_base
+from .graph import Engine, Processor, build_graph, make_checkpointer, run_link_base, settle_deploys
 from .guards import clear_in_progress, report_failure
 from .issue_workspaces import DEFAULT_IDLE_DAYS, IssueWorkspaces
 from .ledger import Ledger
@@ -203,6 +203,7 @@ def start_reconciler(engine, ledger, console: tuple | None = None,
                                port_for=engine.port)
                 except Exception:  # noqa: BLE001
                     log.exception("reconcile sweep failed for %s", full)
+                settle_deploys(engine, full)
             sweep_workspaces(engine)
             time.sleep(interval_seconds)
 
