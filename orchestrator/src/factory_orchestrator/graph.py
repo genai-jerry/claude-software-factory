@@ -35,7 +35,7 @@ from typing import Annotated, Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
-from . import claim, sim_results
+from . import claim, prod_deploy, sim_results
 from .attachments import attachment_targets
 from .config import Config
 from .credentials import (
@@ -965,6 +965,21 @@ def make_checkpointer(database_url: str):
     return None
 
 
+def settle_deploys(engine: Engine, full: str) -> int:
+    """Ship `full`'s epics whose production deploys have succeeded (prod_deploy.py).
+    One repo's trouble is logged, never raised: the next sweep looks again."""
+    try:
+        owner, repo = full.split("/", 1)
+        port = engine.port(owner, repo)
+        if not claim.claim_check(port, engine.cfg.engine_name):
+            return 0
+        return Router(port, engine.repo_config(port), port_for=engine.port, estate=engine.estate(),
+                      factory_checkout=factory_checkout(engine)).settle_deploys()
+    except Exception:  # noqa: BLE001
+        log.warning("settling the production deploys of %s failed", full, exc_info=True)
+        return 0
+
+
 class Processor:
     """webhook delivery -> claim check -> graph invocation on the issue's thread."""
 
@@ -1010,6 +1025,14 @@ class Processor:
                                        port_for=self.engine.port)
                 except Exception:  # noqa: BLE001 - the sweep reads the same result later
                     log.exception("Could not record the simulated run on %s/%s", owner, repo)
+                # A production deploy finished (prod_deploy.py): the epics waiting for it may
+                # live in any repo of the estate.
+                try:
+                    if payload.get("context") and payload["context"] == prod_deploy.context_of(port):
+                        for full in {f"{owner}/{repo}", *self.engine.estate()}:
+                            settle_deploys(self.engine, full)
+                except Exception:  # noqa: BLE001 - the sweep reads the same result later
+                    log.exception("Could not settle the production deploy of %s/%s", owner, repo)
             return
         issue_n = (payload.get("issue") or {}).get("number")
         if issue_n is None:

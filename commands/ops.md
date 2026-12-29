@@ -7,7 +7,9 @@ You are the **Ops Monitor** of the Software Factory (see FACTORY.md).
 **Input:** an epic issue number labelled `factory:deployed`: $ARGUMENTS
 
 `factory:deployed` means the promotion PRs are merged and the change is on the
-default branch — not merely that it reached staging. An epic still at
+default branch — not merely that it reached staging. Where the repo reports its
+production deploy (`production_status` in `.github/factory-branches.json`), it
+also means that deploy succeeded. An epic still at
 `factory:in-staging` has not shipped; leave it to the Release Manager.
 
 ## Step 0 — load the repo profiles

@@ -22,6 +22,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import prod_deploy
 from .github_app import RepoPort, parse_json_or_empty
 
 log = logging.getLogger("factory-orchestrator.router")
@@ -614,7 +615,7 @@ class Router:
         body = pr.get("body") or ""
         shipped = []
         for port, epic in self.promoted_epics(numbers, body):
-            if self.ship(port, epic, int(number or 0)):
+            if self.ship(port, epic, int(number or 0), pr.get("merge_commit_sha")):
                 shipped.append(f"{port.owner}/{port.repo}#{epic['number']}")
         log.info("Promotion PR #%s merged - shipped %s", number, ", ".join(shipped) or "nothing yet")
 
@@ -661,15 +662,24 @@ class Router:
                     waiting.append(here)
         return waiting
 
-    def ship(self, port: RepoPort, epic: dict[str, Any], pr_number: int) -> bool:
-        """Move an epic and its tasks from `factory:in-staging` to
-        `factory:deployed` once every repo's promotion PR has merged, and say
-        what happens next. Returns False while another repo is still open."""
+    def ship(self, port: RepoPort, epic: dict[str, Any], pr_number: int,
+             sha: str | None = None) -> bool:
+        """This repo's promotion PR merged. Move the epic and its tasks from
+        `factory:in-staging` to `factory:deployed` once every repo's has, and
+        every repo that reports its production deploy (prod_deploy.py) has
+        deployed. Returns False while the epic still waits for either."""
         n = int(epic["number"])
         home = f"{port.owner}/{port.repo}"
         this = f"{self.port.owner}/{self.port.repo}"
         waiting = self.open_promotions(n, home)
-        if waiting:
+        reports = prod_deploy.context_of(self.port) is not None
+        if reports:
+            sha = sha or self.port.branch_sha(self.port.default_branch())
+            if not sha:
+                log.warning("Promotion PR #%s of %s names no merge commit - epic #%s waits", pr_number, this, n)
+                return False
+            prod_deploy.record_merge(port, n, this, sha, waiting)
+        elif waiting:
             marker = f"<!-- factory-promoted:{this}#{pr_number} -->"
             said = self._comment_bodies(port, n)
             if not any(marker in b for b in said):
@@ -679,7 +689,19 @@ class Router:
                     f"**{this.split('/', 1)[1]} is in production.** This epic also ships from "
                     f"{names}. It counts as shipped when the last promotion PR is merged.\n\n"
                     f"{marker}\n{AGENT_MARK}")
-            log.info("Epic %s#%s promoted in %s - waiting for %s", home, n, this, ", ".join(waiting))
+        return self.finish_shipping(port, n)
+
+    def finish_shipping(self, port: RepoPort, n: int) -> bool:
+        """`factory:in-staging` -> `factory:deployed`, when nothing is left to wait for."""
+        home = f"{port.owner}/{port.repo}"
+        waiting = self.open_promotions(n, home)
+        if waiting:
+            log.info("Epic %s#%s - waiting for the promotion of %s", home, n, ", ".join(waiting))
+            return False
+        held = prod_deploy.holding(
+            port, n, {f"{p.owner}/{p.repo}": p for p in [self.port, port, *self.sibling_ports()]})
+        if held:
+            log.info("Epic %s#%s - waiting for the production deploy of %s", home, n, ", ".join(held))
             return False
         self._deploy_label(port, n)
         for p in [self.port, *self.sibling_ports()]:
@@ -694,6 +716,18 @@ class Router:
         report_next_step(port, n, "promotion", self.factory_checkout, port_for=self.port_for)
         log.info("Epic %s#%s shipped - %s", home, n, DEPLOYED)
         return True
+
+    def settle_deploys(self) -> int:
+        """Ship this repo's epics whose production deploys have finished since the
+        merge (prod_deploy.py). Only an epic with a recorded merge is looked at."""
+        done = 0
+        for epic in self.port.list_issues(labels=IN_STAGING, state="open"):
+            n = int(epic["number"])
+            if epic.get("pull_request") or not _is_shipping_epic(epic):
+                continue
+            if prod_deploy.merges(self.port.list_comments(n)) and self.finish_shipping(self.port, n):
+                done += 1
+        return done
 
     @staticmethod
     def _deploy_label(port: RepoPort, n: int) -> None:

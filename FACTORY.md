@@ -711,8 +711,8 @@ Create them with `scripts/setup-labels.sh`.
 | `factory:bug-open` | *On a `bug(<epic>)` report:* raised, and its fix task is in flight | The `Bug` router branch | The fix lands → Dispatcher → `factory:bug-retest` |
 | `factory:bug-retest` | *On a bug:* the fix is assembled; a human confirms the repair | Dispatcher | `Test Passed` → `factory:bug-verified`; `Test Failed` → back to `factory:bug-open` |
 | `factory:bug-verified` | *On a bug:* the repair was confirmed. The sub-issue closes | The `Test Passed` router branch | — (terminal) |
-| `factory:in-staging` | On the integration branch and verified there; promotion PR open, awaiting **gate G3** | Release | Human merges the promotion PR(s); the engine, on the last merge, → `factory:deployed` (epic and tasks) |
-| `factory:deployed` | In production, in its watch period (a day of real use under observation) | The engine, when the last promotion PR merges | Ops archives + closes, or files `factory:incident`; without an Ops run, the human closes it after a clean day |
+| `factory:in-staging` | On the integration branch and verified there; promotion PR open, awaiting **gate G3** | Release | Human merges the promotion PR(s); the engine, on the last merge and once every reported production deploy has succeeded, → `factory:deployed` (epic and tasks) |
+| `factory:deployed` | In production, in its watch period (a day of real use under observation) | The engine, when the last promotion PR has merged and every repo that reports its production deploy (`production_status`, §6a) has deployed | Ops archives + closes, or files `factory:incident`; without an Ops run, the human closes it after a clean day |
 | `factory:fast-track` | *Kind:* small change, handled by the fast lane instead of the pipeline | Human triage, or the Scrum Master recommending it | Fast-Track opens a PR → the orchestrator merges it onto staging once green → the promotion PR (G3) ships it |
 | `factory:profile` | *Kind:* this issue is the home of `.factory/profile.json` (§2c) | Compass's profile step, or a human | Nobody: it stays, because it is how the one profile issue is found. Remove and re-apply it to re-run the Profiler |
 | `factory:expedite` | *Marker:* this epic advances itself — every stage after the spec runs without waiting for a human, up to gate GS (§4a) | Human triage, authorised against the `expedite` approvers | Human removes it; the normal gates resume from the current state |
@@ -1570,6 +1570,14 @@ about a diff and becomes a decision about a build that already ran. A broken
 change is caught on a branch the factory may write to, and fixed there, instead
 of on the branch it may not. And an epic's PRs land as one train: the whole set
 is integrated and green together, or none of it is promoted.
+
+**Merged is not deployed.** A repo whose production deploy posts a commit status
+on the commit it deployed names that status as `production_status` in its
+`.github/factory-branches.json`. An epic then stays at `factory:in-staging`
+after the promotion merge until that status is green in every such repo it
+ships from. A failed deploy, or one with no result 45 minutes after the merge
+(cancelled before it started, say), is reported on the epic once. Deploying
+again moves the epic on. A repo without the key counts as shipped on the merge.
 
 **The cost, stated plainly.** The integration branch is a real branch that
 drifts from the default branch between releases. When a promotion PR conflicts,

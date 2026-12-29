@@ -161,7 +161,7 @@
     },
     "factory:in-staging": {
       "who": "gate G3 — {approvers}",
-      "how": "The Release Manager's integration report above lists the promotion PR(s) and the order to merge them. Merge them through the GitHub UI, in that order. G3 is deliberately not comment-approvable — `Approved` does nothing here. When the last of them is merged, the engine moves this epic to `factory:deployed` and says so here."
+      "how": "The Release Manager's integration report above lists the promotion PR(s) and the order to merge them. Merge them through the GitHub UI, in that order. G3 is deliberately not comment-approvable — `Approved` does nothing here. When the last of them is merged, and deployed where the repo reports its production deploy, the engine moves this epic to `factory:deployed` and says so here."
     },
     "factory:deployed": {
       "who": "Ops",
