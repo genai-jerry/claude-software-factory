@@ -130,3 +130,59 @@ def test_a_sibling_promotion_without_the_full_reference_does_not_guess():
     # web's own #34 is an in-staging issue, so it ships — api's is not named.
     assert web.labels_of(34) == ["factory:deployed"]
     assert api.labels_of(34) == ["factory:in-staging", "factory:expedite"]
+
+
+# ------------------------------------------------- a repo with no integration branch
+NO_STAGING = RepoConfig(branches={"staging": "staging", "required": False, "epics": True})
+
+
+def test_without_a_staging_step_the_epic_branch_itself_is_promoted():
+    # software-factory-view, Dec 2026: two epics were live and still asked to be shipped.
+    for head in ("factory/epic-34", "factory/41-the-last-task"):
+        w = api_repo()
+        Router(w, NO_STAGING, factory_checkout=FACTORY).route(
+            "pull_request", merged(w, promotion_pr(110, "release(34): promote to main", head=head)))
+        assert w.labels_of(34) == ["factory:expedite", "factory:deployed"], head
+        assert w.labels_of(41) == ["factory:deployed"]
+
+
+def test_with_a_staging_step_only_the_staging_branch_is_a_promotion():
+    w = api_repo()
+    router(w).route("pull_request", merged(w, promotion_pr(110, "release(34): promote to main", head="factory/epic-34")))
+    assert "factory:in-staging" in w.labels_of(34)
+    w = api_repo()
+    Router(w, NO_STAGING, factory_checkout=FACTORY).route(
+        "pull_request", merged(w, promotion_pr(110, "release(34): by hand", head="someone/patch")))
+    assert "factory:in-staging" in w.labels_of(34)
+
+
+def shipped_unnoticed(merged_at, asked_at="2026-12-02T02:23:59Z", title="release(34): promote factory/epic-34 to main"):
+    w = api_repo()
+    w.comments[34] = [{"body": "at `factory:in-staging`\n<!-- factory-next:factory:in-staging -->",
+                       "created_at": asked_at}]
+    w.closed_prs = [{**promotion_pr(110, title, head="factory/epic-34"), "merged_at": merged_at}]
+    return w
+
+
+def test_the_sweep_ships_an_epic_whose_promotion_merged_unnoticed():
+    w = shipped_unnoticed("2026-12-02T03:12:08Z")
+    r = Router(w, NO_STAGING, factory_checkout=FACTORY)
+    assert r.settle_deploys() == 1
+    assert w.labels_of(34) == ["factory:expedite", "factory:deployed"]
+    assert w.labels_of(40) == ["factory:deployed"]
+    assert r.settle_deploys() == 0
+
+
+def test_the_sweep_leaves_an_epic_whose_release_is_still_to_come():
+    for w in (
+        shipped_unnoticed(None),                                  # closed, not merged
+        shipped_unnoticed("2026-12-01T00:00:00Z"),                # an earlier release of it
+        shipped_unnoticed("2026-12-02T03:12:08Z", title="release(35): another epic"),
+        shipped_unnoticed("2026-12-02T03:12:08Z", title="feat(34): not a promotion"),
+    ):
+        assert Router(w, NO_STAGING, factory_checkout=FACTORY).settle_deploys() == 0
+        assert "factory:in-staging" in w.labels_of(34)
+    w = shipped_unnoticed("2026-12-02T03:12:08Z")                 # one more PR still open
+    w.open_prs["any"] = [promotion_pr(111, "release(34): the rest", head="factory/41-rest", merged=False)]
+    assert Router(w, NO_STAGING, factory_checkout=FACTORY).settle_deploys() == 0
+    assert "factory:in-staging" in w.labels_of(34)

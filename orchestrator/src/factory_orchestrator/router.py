@@ -525,6 +525,12 @@ def _is_task_title(title: str | None) -> bool:
     return bool(re.match(r"^task\(\d+\)", title or ""))
 
 
+def promoted_numbers(pr: dict[str, Any]) -> list[int]:
+    """The epics a promotion PR's title names; empty for any other title."""
+    m = PROMOTION_TITLE.match(pr.get("title") or "")
+    return [int(x) for x in re.findall(r"\d+", m.group(1))] if m else []
+
+
 def _is_shipping_epic(issue: dict[str, Any] | None) -> bool:
     """An open epic at `factory:in-staging` — not a task, case or bug that
     happens to share the number, and not one that has already shipped."""
@@ -593,8 +599,7 @@ class Router:
         the engine noticed it: the Release Manager's run ended when it posted
         the merge list, so an epic sat at `factory:in-staging` after it had
         shipped, and Compass kept asking whether to ship it. Only a merged
-        `closed` on a PR from the integration branch into the default branch,
-        titled as the Release Manager titles a promotion, routes here.
+        `closed` on a promotion PR (`is_promotion`) routes here.
         """
         pr = payload.get("pull_request") or {}
         action = payload.get("action")
@@ -606,18 +611,28 @@ class Router:
         base = (pr.get("base") or {}).get("ref")
         default = ((payload.get("repository") or {}).get("default_branch")
                    or self.port.default_branch())
-        staging = self.cfg.staging_branch
-        m = PROMOTION_TITLE.match(pr.get("title") or "")
-        if not m or base != default or not staging or head != staging:
+        if not self.is_promotion(pr, default):
             log.info("PR #%s merged (%s -> %s) - not a promotion PR", number, head, base)
             return
-        numbers = [int(x) for x in re.findall(r"\d+", m.group(1))]
+        numbers = promoted_numbers(pr)
         body = pr.get("body") or ""
         shipped = []
         for port, epic in self.promoted_epics(numbers, body):
             if self.ship(port, epic, int(number or 0), pr.get("merge_commit_sha")):
                 shipped.append(f"{port.owner}/{port.repo}#{epic['number']}")
         log.info("Promotion PR #%s merged - shipped %s", number, ", ".join(shipped) or "nothing yet")
+
+    def is_promotion(self, pr: dict[str, Any], default: str) -> bool:
+        """A PR that puts the epics its title names into production: titled as
+        the Release Manager titles a promotion, into the default branch, and
+        from the integration branch. A repo with no integration branch (§6a,
+        `required: false`) promotes the epic branch itself, or an epic's last
+        task PR, so there any factory branch will do."""
+        head = (pr.get("head") or {}).get("ref") or ""
+        if not promoted_numbers(pr) or (pr.get("base") or {}).get("ref") != default:
+            return False
+        staging = self.cfg.staging_branch
+        return head == staging if staging else head.startswith("factory/")
 
     def promoted_epics(self, numbers: list[int], body: str) -> list[tuple[RepoPort, dict[str, Any]]]:
         """The epics a promotion PR names that are waiting to ship, with the
@@ -653,10 +668,9 @@ class Router:
                 waiting.append(here)
                 continue
             for pull in pulls:
-                m = PROMOTION_TITLE.match(pull.get("title") or "")
-                if not m or (pull.get("base") or {}).get("ref") != p.default_branch():
+                nums = promoted_numbers(pull)
+                if not nums or (pull.get("base") or {}).get("ref") != p.default_branch():
                     continue
-                nums = [int(x) for x in re.findall(r"\d+", m.group(1))]
                 mine = (here == home and epic in nums) or f"{home}#{epic}" in (pull.get("body") or "")
                 if mine and here not in waiting:
                     waiting.append(here)
@@ -719,15 +733,40 @@ class Router:
 
     def settle_deploys(self) -> int:
         """Ship this repo's epics whose production deploys have finished since the
-        merge (prod_deploy.py). Only an epic with a recorded merge is looked at."""
+        merge (prod_deploy.py), and those whose promotion merged without this engine
+        noticing: a lost event, or a merge it did not take for a promotion."""
         done = 0
+        promoted: list[dict[str, Any]] | None = None  # read once, and only when asked for
         for epic in self.port.list_issues(labels=IN_STAGING, state="open"):
             n = int(epic["number"])
             if epic.get("pull_request") or not _is_shipping_epic(epic):
                 continue
-            if prod_deploy.merges(self.port.list_comments(n)) and self.finish_shipping(self.port, n):
-                done += 1
+            comments = self.port.list_comments(n)
+            if prod_deploy.merges(comments):
+                done += self.finish_shipping(self.port, n)
+                continue
+            if promoted is None:
+                default = self.port.default_branch()
+                promoted = [p for p in self.port.list_closed_pulls()
+                            if p.get("merged_at") and self.is_promotion(p, default)]
+            pr = self._missed_promotion(n, comments, promoted)
+            if pr:
+                log.info("Epic #%s - its promotion PR #%s merged unnoticed", n, pr["number"])
+                done += self.ship(self.port, epic, int(pr["number"]), pr.get("merge_commit_sha"))
         return done
+
+    @staticmethod
+    def _missed_promotion(n: int, comments: list[dict[str, Any]],
+                          promoted: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """This repo's promotion PR of epic `n` merged since the epic last asked
+        for gate G3, or None. An older one is an earlier release of the epic: the
+        epic came back since, and its new PR is still to come. ISO times in UTC
+        compare as text."""
+        asked = max((c.get("created_at") or "" for c in comments
+                     if "<!-- factory-next:factory:in-staging -->" in (c.get("body") or "")), default="")
+        if not asked:
+            return None
+        return next((p for p in promoted if n in promoted_numbers(p) and p["merged_at"] > asked), None)
 
     @staticmethod
     def _deploy_label(port: RepoPort, n: int) -> None:

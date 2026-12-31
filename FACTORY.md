@@ -1579,6 +1579,13 @@ ships from. A failed deploy, or one with no result 45 minutes after the merge
 (cancelled before it started, say), is reported on the epic once. Deploying
 again moves the epic on. A repo without the key counts as shipped on the merge.
 
+**No integration branch.** A repo with `required: false` and no
+`branches.staging` in its profile promotes the epic branch, or an epic's last
+task PR, straight to the default branch. That PR is a promotion like any other
+when its title is `release(<epics>): …`: its merge is gate G3 and moves the
+epic to `factory:deployed`. The reconcile sweep also moves an epic whose
+promotion PR merged after it reached `factory:in-staging` and went unnoticed.
+
 **The cost, stated plainly.** The integration branch is a real branch that
 drifts from the default branch between releases. When a promotion PR conflicts,
 the fix is to merge the default branch *into* integration and re-verify staging
