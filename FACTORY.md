@@ -918,8 +918,11 @@ They execute it differently because their event models differ:
   chain that broke, or a task already past `factory:ready` when the epic was
   expedited), and, on any issue, a role whose run was cut off by a restart or
   a Claude usage limit (after the reset), or that failed outright (at most
-  twice). It never restarts a blocked issue, a live one, or a role whose run
-  already moved the issue on. Nor does it restart a Dispatcher whose run
+  twice). That includes a fast-track run (§5) that ended before it opened its
+  PR: it is started again with its unfinished work, and once both retries have
+  failed the issue goes to `factory:blocked` with questions; a reply starts it
+  again. The sweep never restarts a blocked issue, a live one, or a role whose
+  run already moved the issue on. Nor does it restart a Dispatcher whose run
   succeeded: an epic at `factory:design-approved` is not in the map, its
   Dispatcher re-runs when a task closes or lands, and a restart on a timer
   would re-run it every 20 minutes for as long as the epic is being built.

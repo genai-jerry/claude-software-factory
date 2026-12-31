@@ -335,7 +335,8 @@ GitHub carries all of it.
   re-queues approved gates whose follow-up role never ran and approved
   releases never fanned out. It also restarts idle issues (FACTORY.md §4a):
   a role cut off by a restart (after 10 min) or a usage limit (after its
-  reset), a role that failed (twice at most), and an expedited task left at a
+  reset), a role that failed (twice at most; a fast-track run only while it
+  has no PR), and an expedited task left at a
   state the auto-advance map moves. A restart is a `workflow_dispatch` with
   `expect_state`, so it stands down if the issue moved on in the meantime.
   Everything it queues flows through the same idempotent router, so a

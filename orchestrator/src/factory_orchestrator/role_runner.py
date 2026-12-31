@@ -81,7 +81,7 @@ MAX_FIX_RESUMES = 2
 #: Roles whose Claude conversation is kept in the task's environment and
 #: continued on the role's next run there (a fix round after review, a run
 #: after a timeout), instead of starting over and re-reading everything.
-RESUMABLE_ROLES = ("implementer",)
+RESUMABLE_ROLES = ("implementer", "fasttrack")
 TEST_LOG_TAIL = 8000
 _PYTHON_COMMS = frozenset({"python", "python3", "pytest", "py.test"})
 

@@ -20,11 +20,18 @@ from typing import Any
 
 from . import sim_results
 from .credentials import NEEDS_TOKEN, UNAVAILABLE_MARK
-from .fast_track_merge import FAST_TRACK, merge_fast_track
+from .fast_track_merge import FAST_TRACK, fast_track_pr, merge_fast_track
 from .github_app import RepoPort, parse_json_or_empty
 from .guards import repeating, report_repeat_stop
 from .ledger import Ledger
-from .router import AGENT_MARK, IN_PROGRESS, RepoConfig, expedited_next, is_expedited
+from .router import (
+    AGENT_MARK,
+    FAST_TRACK_DONE,
+    IN_PROGRESS,
+    RepoConfig,
+    expedited_next,
+    is_expedited,
+)
 
 log = logging.getLogger("factory-orchestrator.reconcile")
 
@@ -64,6 +71,9 @@ ROLE_STARTS = {
     "reviewer": {"factory:in-review"},
     "qa": {"factory:in-test"},
     "release": {"factory:ready-to-ship"},
+    # The fast lane has one label from start to finish, so the label alone does
+    # not say whether the run did its job: `fast_track_delivered` does.
+    "fasttrack": {FAST_TRACK},
 }
 #: Failures a restart may answer, per role and issue, before a human must look.
 #: Restarts and usage limits are not the role's fault and do not count.
@@ -132,6 +142,22 @@ def run_kind(run: dict[str, Any]) -> str:
     return "failed"
 
 
+def fast_track_delivered(port: RepoPort, n: int) -> bool:
+    """True when the fast lane already opened this issue's PR, whatever its run's outcome.
+
+    A run can push, open the PR and then hit the clock. Another run would do the
+    change twice. A failed read counts as delivered: the next sweep asks again,
+    while a second PR cannot be taken back.
+    """
+    try:
+        return (fast_track_pr(port, n) is not None
+                or any(FAST_TRACK_DONE in (c.get("body") or "") for c in port.list_comments(n)))
+    except Exception:  # noqa: BLE001
+        log.warning("could not tell whether %s/%s#%s has its fast-track PR", port.owner, port.repo, n,
+                    exc_info=True)
+        return True
+
+
 def stalled_role(port: RepoPort, issue: dict[str, Any], labels: list[str],
                  runs: list[dict[str, Any]], epics: bool,
                  port_for: Callable[[str, str], RepoPort] | None,
@@ -167,6 +193,8 @@ def stalled_role(port: RepoPort, issue: dict[str, Any], labels: list[str],
         if kind != "limit" and now - finished < RETRY_AFTER:
             return None
         if kind == "failed" and consecutive_failures(runs) > MAX_RETRIES:
+            return None
+        if last["role"] == "fasttrack" and fast_track_delivered(port, issue["number"]):
             return None
         return last["role"], state
 
@@ -211,7 +239,8 @@ def consecutive_failures(runs: list[dict[str, Any]]) -> int:
 GAVE_UP_MARK = "<!-- factory-gave-up:{run} -->"
 ROLE_WORD = {"implementer": "Implementer", "reviewer": "Reviewer", "qa": "QA",
              "release": "Release Manager", "planner": "Planner", "architect": "Architect",
-             "dispatch": "Dispatcher", "intake": "Intake Analyst", "testplanner": "Test Planner"}
+             "dispatch": "Dispatcher", "intake": "Intake Analyst", "testplanner": "Test Planner",
+             "fasttrack": "Fast-Track builder"}
 
 
 def gave_up_on(labels: list[str], runs: list[dict[str, Any]]) -> str | None:
@@ -360,7 +389,8 @@ def sweep_repo(port: RepoPort, ledger: Ledger,
                 key = f"{key}-{int(finished.timestamp()) if finished else 0}"
             queued += _queue_restart(ledger, port, n, *stalled, run_id=key)
         elif (given_up := gave_up_on(labels, runs)):
-            report_gave_up(port, n, given_up, runs)
+            if given_up != "fasttrack" or not fast_track_delivered(port, n):
+                report_gave_up(port, n, given_up, runs)
         elif not runs:
             for label, _role in PENDING_STEP.items():
                 if label in labels:
