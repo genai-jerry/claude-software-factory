@@ -2201,6 +2201,9 @@ class Router:
                 EPIC_READY: "release",
                 "factory:in-review": "reviewer",
                 "factory:in-test": "qa",
+                # The fast lane, held because it asked something or because the
+                # sweep stopped retrying it (reconcile.report_gave_up).
+                FAST_TRACK: "fasttrack",
             }
             for lbl, role in resume.items():
                 if lbl in labels:
@@ -2214,6 +2217,16 @@ class Router:
                 refuse("implementation", "another implementer round on this task")
                 r.role = "none"
                 return
+            if r.role == "fasttrack":
+                if not authorized("implementation"):
+                    refuse("implementation", "another fast-track run on this issue")
+                    r.role = "none"
+                    return
+                if self.fast_track_done(i["number"]):
+                    self.say(i["number"], "Your reply did not start another run: the fast lane already opened "
+                                          "a PR for this issue. Review that PR, or merge it.")
+                    r.role = "none"
+                    return
             if r.role == "release" and not authorized("staging"):
                 refuse("staging", "the Release Manager on this epic")
                 r.role = "none"

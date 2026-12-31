@@ -161,3 +161,89 @@ def test_an_expedited_epic_whose_dispatcher_succeeded_is_not_restarted():
     failed = [run("dispatch", "error", "Claude exited 1.", mins_ago=30)]
     assert stalled_role(w, epic, w.labels_of(5), failed, True, None, NOW) == (
         "dispatch", "factory:design-approved")
+
+
+# ---------------------------------------------------------------- the fast lane
+TIMEOUT = "Role 'fasttrack' exceeded the 2700s wall clock."
+
+
+def fast(labels=("factory:fast-track",)):
+    return ConfiguredRepo({15: issue(15, "Make the booking test stable", list(labels))})
+
+
+def fast_stalled(w, runs):
+    return stalled_role(w, w.issues[15], w.labels_of(15), runs, False, None, NOW)
+
+
+def test_a_fast_track_run_that_timed_out_is_started_again():
+    # beacon-api, 28 Dec 2026: two fixes hit the clock and sat for two days.
+    late = [run("fasttrack", "timeout", TIMEOUT, mins_ago=30)]
+    assert fast_stalled(fast(), late) == ("fasttrack", "factory:fast-track")
+    assert fast_stalled(fast(), [run("fasttrack", "timeout", TIMEOUT, mins_ago=2)]) is None
+    assert fast_stalled(fast(), [run("fasttrack")]) is None                    # it succeeded
+    assert fast_stalled(fast(()), late) is None                                # label taken off
+    assert fast_stalled(fast(("factory:fast-track", "factory:blocked")), late) is None
+
+
+def test_a_fast_track_run_that_opened_its_pr_is_not_repeated():
+    late = [run("fasttrack", "timeout", TIMEOUT, mins_ago=30)]
+    said = fast()
+    said.create_comment(15, "Opened a PR\n<!-- factory-fast-track-done -->")
+    assert fast_stalled(said, late) is None
+    opened = fast()
+    opened.list_pulls = lambda: [{"number": 16, "head": {"ref": "factory/15-stable"}, "body": "Closes #15"}]
+    assert fast_stalled(opened, late) is None
+    unreadable = fast()
+
+    def down():
+        raise RuntimeError("GitHub is down")
+    unreadable.list_pulls = down
+    assert fast_stalled(unreadable, late) is None
+
+
+def _fast_ledger(tmp_path, times):
+    from factory_orchestrator.ledger import runs
+    ledger = make_ledger(tmp_path)
+    for _ in range(times):
+        ledger.finish_run(ledger.start_run(repo="o/r", issue=15, role="fasttrack", trigger="t"),
+                          outcome="timeout", error=TIMEOUT)
+    with ledger.engine.begin() as cx:
+        cx.execute(runs.update().values(finished_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=30)))
+    return ledger
+
+
+def test_the_sweep_restarts_a_timed_out_fast_track_once_per_run(tmp_path):
+    w, ledger = fast(), _fast_ledger(tmp_path, 1)
+    assert sweep_repo(w, ledger) == 1
+    assert sweep_repo(w, ledger) == 0
+    [d] = ledger.claim_pending()
+    assert d["payload"]["inputs"] == {"role": "fasttrack", "issue_number": 15,
+                                      "expect_state": "factory:fast-track"}
+
+
+def test_after_three_failures_the_fast_lane_asks_a_person(tmp_path):
+    w, ledger = fast(), _fast_ledger(tmp_path, 3)
+    assert sweep_repo(w, ledger) == 0
+    [body] = [c["body"] for c in w.comments[15]]
+    assert "stopped retrying the Fast-Track builder" in body and "ran out of time (3×)" in body
+    assert "factory:blocked" in w.labels_of(15)
+
+
+def _reply(w, assoc="MEMBER"):
+    return Router(w, RepoConfig()).route("issue_comment", {
+        "issue": w.issues[15], "repository": {"full_name": "o/r"},
+        "comment": {"body": "Yes, try again", "author_association": assoc,
+                    "user": {"login": "someone", "type": "User"}}})
+
+
+def test_a_reply_on_a_held_fast_track_starts_it_again():
+    held = ("factory:fast-track", "factory:blocked")
+    w = fast(held)
+    assert _reply(w).role == "fasttrack"
+    assert "factory:blocked" not in w.labels_of(15)
+    outsider = fast(held)
+    assert _reply(outsider, "NONE").role == "none"
+    assert "factory:blocked" in outsider.labels_of(15)
+    done = fast(held)
+    done.create_comment(15, "<!-- factory-fast-track-done -->")
+    assert _reply(done).role == "none"
